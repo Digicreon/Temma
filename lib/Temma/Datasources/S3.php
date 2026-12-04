@@ -645,7 +645,7 @@ class S3 extends \Temma\Base\Datasource {
 			$this->remove($s3Path);
 			return (true);
 		}
-		$this->write($s3Path, json_encode($value), $this->_getJsonOptions($options));
+		$this->write($s3Path, self::_jsonEncode($value), $this->_getJsonOptions($options));
 		return (true);
 	}
 	/**
@@ -660,7 +660,7 @@ class S3 extends \Temma\Base\Datasource {
 		// null values are not encoded, so mWrite() removes them
 		array_walk($data, function(&$value, $key) {
 			if ($value !== null)
-				$value = json_encode($value);
+				$value = self::_jsonEncode($value);
 		});
 		return ($this->mWrite($data, $this->_getJsonOptions($options)));
 	}

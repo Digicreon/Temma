@@ -61,6 +61,10 @@ class LoaderAlias extends LoaderDynamic {
  *
  * // explicit retrieval, with a given default value
  * $value = $loader->get('user', $defaultUser);
+ *
+ * // keys starting with two underscores are never instantiated automatically: null is returned if the key is not
+ * // defined (no autoloading, no log)
+ * $loader->__currentImport?->update($progress);
  * ```
  *
  * Add values in the loader:
@@ -371,6 +375,7 @@ class Loader extends \Temma\Utils\Registry {
 	 * @param	string	$key			Index key.
 	 * @param	mixed	$default		(optional) Default value that must be returned if the requested key doesn't exist.
 	 * @param	bool	$autoInstantiate	(optional) True to instantiate the object if it doesn't exist. False to return the default value.
+	 *						Keys starting with two underscores ("__myKey") are never instantiated.
 	 * @return	mixed	The associated value, or null.
 	 */
 	public function get(string $key, mixed $default=null, bool $autoInstantiate=true) : mixed {
@@ -404,6 +409,9 @@ class Loader extends \Temma\Utils\Registry {
 				if (isset($this->_data[$key]))
 					return ($this->_data[$key]);
 			}
+			// keys starting with two underscores are never instantiated (nor resolved by the prefixes)
+			if (str_starts_with($key, '__'))
+				return ($default);
 			// loop on prefixes
 			foreach ($this->_prefixes as $prefix => $value) {
 				if (!str_starts_with($key, $prefix))

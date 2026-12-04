@@ -222,7 +222,7 @@ class Serializer {
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
 	 */
 	static public function encodeJson(mixed $data, bool $prettyPrint=true) : string {
-		$flags = JSON_THROW_ON_ERROR;
+		$flags = JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE;
 		if ($prettyPrint)
 			$flags = $flags | JSON_PRETTY_PRINT;
 		try {
@@ -1052,3 +1052,4 @@ class Serializer {
 		return ($result);
 	}
 }
+

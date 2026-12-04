@@ -13,6 +13,10 @@ use \Temma\Base\Log as TµLog;
 
 /**
  * Log manager that sends messages to the local Syslog server.
+ *
+ * The messages are sent with the facility LOG_USER, or the one given by the "facility" key of the "x-syslog" extended
+ * configuration ("LOG_LOCAL0" to "LOG_LOCAL7"). Their identifier is "temma", or the value of the "syslog.ident"
+ * directive of PHP if it was changed (its default value is "php").
  */
 class Syslog implements \Temma\Base\Loadable, \Temma\Web\LogManager {
 	/** Syslog priorities mapping table. */
@@ -41,10 +45,12 @@ class Syslog implements \Temma\Base\Loadable, \Temma\Web\LogManager {
 	 * @param	\Temma\Base\Loader	$loader	Dependencies injection component.
 	 */
 	public function __construct(\Temma\Base\Loader $loader) {
-		$facility = LOG_USER;
-		if (($facility = $loader->config->xtra('syslog', 'facility')))
-			$facility = self::FACILITY_MAPPING[$facility] ?? LOG_USER;
-		openlog('', LOG_PERROR, $facility);
+		// LOG_USER by default
+		$facility = self::FACILITY_MAPPING[(string)$loader->config->xtra('syslog', 'facility')] ?? LOG_USER;
+		// identifier of the messages: the "syslog.ident" directive of PHP if it was changed, "temma" otherwise
+		$ident = ini_get('syslog.ident');
+		$ident = ($ident && ($ident != 'php')) ? $ident : 'temma';
+		openlog($ident, 0, $facility);
 	}
 	/**
 	 * Sends the application logs to the local Syslog server.

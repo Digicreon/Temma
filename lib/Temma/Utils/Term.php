@@ -9,7 +9,7 @@
 
 namespace Temma\Utils;
 
-// declare ticks for SIGWINCH manaagement
+// declare ticks for SIGWINCH management
 declare(ticks = 1);
 
 /**
@@ -19,6 +19,10 @@ declare(ticks = 1);
  * @see	https://gist.github.com/JBlond/2fea43a3049b38287e5e9cefc87b2124
  */
 class Term {
+	/** Constant: default terminal width (without terminal). */
+	const DEFAULT_WIDTH = 80;
+	/** Constant: default terminal height (without terminal). */
+	const DEFAULT_HEIGHT = 24;
 	/** Terminal width. */
 	static private int $_width = 0;
 	/** Terminal height. */
@@ -137,17 +141,41 @@ class Term {
 	}
 	/**
 	 * Fetch screen size.
+	 * The COLUMNS and LINES environment variables are used if they are defined; otherwise the size is read on the
+	 * terminal. Without terminal (e.g. execution by cron), the default size is 80 columns and 24 lines.
+	 * The size is kept in cache; if the pcntl extension is available, it is updated when the terminal is resized
+	 * (SIGWINCH signal).
 	 * @param	bool	$force	(optional) True to get real values.
 	 * @return	array	Screen width and height.
 	 */
 	static public function getScreenSize(bool $force=false) : array {
+		// the pending signals are processed, to take into account a resizing of the terminal
+		if (!$force && function_exists('pcntl_signal_dispatch'))
+			pcntl_signal_dispatch();
 		if (!$force && self::$_width && self::$_height)
 			return [self::$_width, self::$_height];
-		self::$_width = (int)shell_exec('tput cols');
-		self::$_height = (int)shell_exec('tput lines');
-		pcntl_signal(SIGWINCH, function() {
-			\Temma\Utils\Term::getScreenSize(true);
-		});
+		// the COLUMNS and LINES environment variables have priority, if they are defined
+		$width = (int)getenv('COLUMNS');
+		$height = (int)getenv('LINES');
+		if ($width < 1 || $height < 1) {
+			// the stty command gives the size of the terminal linked to its standard input (lines then columns; its
+			// error messages are not displayed); it reads the controlling terminal, to get the size even when the
+			// standard input and outputs are redirected; if there is no controlling terminal (command executed by
+			// "su -c", for example), it reads the error output, or the standard input, if they are terminals
+			$size = explode(' ', trim((string)shell_exec('stty size 2>/dev/null </dev/tty || stty size <&2 2>/dev/null || stty size 2>/dev/null')));
+			if ($width < 1)
+				$width = (int)($size[1] ?? 0);
+			if ($height < 1)
+				$height = (int)$size[0];
+		}
+		self::$_width = ($width > 0) ? $width : self::DEFAULT_WIDTH;
+		self::$_height = ($height > 0) ? $height : self::DEFAULT_HEIGHT;
+		// the size is updated when the terminal is resized (if the pcntl extension is available)
+		if (function_exists('pcntl_signal')) {
+			pcntl_signal(SIGWINCH, function() {
+				\Temma\Utils\Term::getScreenSize(true);
+			});
+		}
 		return [self::$_width, self::$_height];
 	}
 }

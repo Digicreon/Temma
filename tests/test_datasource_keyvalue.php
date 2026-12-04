@@ -11,6 +11,7 @@
  * - missing keys and null values are managed the same way by all data sources;
  * - mWrite() converts numbers to strings and skips the other non-string values (arrays, objects, booleans),
  *   without aborting; mSet() skips the values which can't be JSON-encoded;
+ * - set() and mSet() don't escape the UTF-8 characters (except U+FFFE and U+FFFF);
  * - mCopyFrom() counts only the copied keys (not the missing ones);
  * - a disabled data source behaves like an empty one, and writings are ignored (matrix of all the methods,
  *   including the Memcache data source);
@@ -134,6 +135,14 @@ function scenario(\Temma\Base\Datasource $ds, string $prefix, string $localPath)
 		$data = ['a' => 1, 'b' => [true, null, 1.5]];
 		return (($ds->get("{$prefix}get-array", fn() => $data) === $data) &&
 		        ($ds->get("{$prefix}get-array", fn() => []) === $data));
+	});
+	check("set() and mSet() don't escape the UTF-8 characters, except U+FFFE and U+FFFF", function() use ($ds, $prefix) {
+		$data = ['text' => "été 😀 \u{FFFE}\u{FFFF}"];
+		$json = '{"text":"été 😀 \ufffe\uffff"}';
+		$ds->set("{$prefix}utf8-set", $data);
+		$ds->mSet(["{$prefix}utf8-mset" => $data]);
+		return (($ds->read("{$prefix}utf8-set") === $json) && ($ds->read("{$prefix}utf8-mset") === $json) &&
+		        ($ds->get("{$prefix}utf8-set") === $data) && ($ds->get("{$prefix}utf8-mset") === $data));
 	});
 	check('get() with a callback returning null returns null, without storing anything', function() use ($ds, $prefix) {
 		return (($ds->get("{$prefix}get-null", fn() => null) === null) && !$ds->isSet("{$prefix}get-null"));
@@ -508,3 +517,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

@@ -9,7 +9,7 @@
  * - clear() with an empty prefix doesn't remove anything (no request), clear() with a prefix removes the matching files;
  * - getUrl() returns a pre-signed URL, and throws the exception if the URL can't be created (instead of a TypeError);
  * - read() returns the raw content as a string; set() always uses the 'application/json' MIME type;
- *   write() and copyTo() use the given MIME type and access;
+ *   set() and mSet() don't escape the UTF-8 characters; write() and copyTo() use the given MIME type and access;
  * - a disabled data source behaves like an empty one, and sends no request.
  *
  * The AWS SDK (aws.phar) must be in the include path (e.g. in the "lib" directory), otherwise the tests are skipped.
@@ -221,6 +221,13 @@ check('set() always uses the application/json MIME type (a MIME type string is i
 	        $requests[0][1]['ACL'] == 'private' && $requests[1][1]['ContentType'] == 'application/json' &&
 	        $requests[2][1]['ContentType'] == 'application/json' && $requests[2][1]['ACL'] == 'public-read');
 });
+check("set() and mSet() don't escape the UTF-8 characters", function() {
+	$requests = [];
+	$s3 = mockedS3($requests, [[], []]);
+	$s3->set('a.json', ['text' => 'été 😀']);
+	$s3->mSet(['b.json' => ['text' => 'été 😀']]);
+	return ((count($requests) == 2) && ($requests[0][1]['Body'] === '{"text":"été 😀"}') && ($requests[1][1]['Body'] === '{"text":"été 😀"}'));
+});
 check('write() and copyTo() use the given MIME type and access, application/octet-stream by default', function() use ($tmpPath) {
 	$requests = [];
 	$s3 = mockedS3($requests, [[], [], [], []]);
@@ -263,3 +270,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

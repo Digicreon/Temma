@@ -8,8 +8,6 @@
 
 namespace Temma\Asynk;
 
-use \Temma\Base\Log as TµLog;
-
 /**
  * Client object for the management of asynchronous calls.
  */

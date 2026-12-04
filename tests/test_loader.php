@@ -233,6 +233,35 @@ check("closure: executed with the short key",
 check("function name: executed with the short key",
       $cbLoader->get('FunXyz') === 'fonction:Xyz');
 
+print("\n" . TµAnsi::bold("Keys starting with two underscores\n"));
+// class which would be instantiated if the rule didn't exist
+class __UnderscoreTestClass {
+}
+$logged = [];
+\Temma\Base\Log::addCallback(function($traceId, $text, $priority, $class) use (&$logged) {
+	$logged[] = $text;
+});
+$usLoader = new TµLoader();
+check("undefined key: null, without instantiation nor log",
+      ($usLoader->__currentImport === null) && ($usLoader['__currentImport'] === null) &&
+      ($usLoader->get('__UnderscoreTestClass') === null) && ($usLoader->__currentImport?->update() === null) && ($logged === []));
+check("undefined key: the default value is returned", $usLoader->get('__currentImport', 'default') === 'default');
+$usLoader->__currentImport = new \ArrayObject([1]);
+check("defined key: the value is returned", count($usLoader->__currentImport) === 1);
+$usLoader->set('__currentImport', null);
+check("removed key: null", $usLoader->__currentImport === null);
+// a prefix matching a key starting with two underscores is not used (no alias, no callback)
+$prefixCalls = 0;
+$usPrefixLoader = new TµLoader();
+$usPrefixLoader->prefix('_', '\Temma\Utils');
+$usPrefixLoader->prefix(['__cb' => function(TµLoader $loader, string $shortKey) use (&$prefixCalls) {
+	$prefixCalls++;
+	return (new \ArrayObject([$shortKey]));
+}]);
+check("prefixes: not used for keys starting with two underscores",
+      ($usPrefixLoader->get('__Timer') === null) && ($usPrefixLoader->__cbTest === null) && ($prefixCalls === 0) &&
+      !isset($usPrefixLoader['__Timer']) && ($usPrefixLoader->get('_Timer') instanceof \Temma\Utils\Timer));
+
 // summary
 print("\n");
 if ($failed) {
@@ -240,3 +269,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

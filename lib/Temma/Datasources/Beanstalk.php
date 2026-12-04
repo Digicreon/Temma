@@ -30,7 +30,8 @@ use \Temma\Base\Log as TµLog;
  * $bean[''] = $data;
  * $bean->set('', $data);
  *
- * // read a message (wait as long as necessary, until a message is available)
+ * // read a message (wait as long as necessary, until a message is available; the wait is not interrupted by a
+ * // signal: a consumer which must stop on a signal uses a wait duration, see below)
  * $message = $bean[''];
  * $message = $bean->get('');
  * // $message is an associative array with the keys "id" (job identifier) and "data"
@@ -136,7 +137,12 @@ class Beanstalk extends \Temma\Base\Datasource {
 			TµLog::log('Temma/Base', 'ERROR', 'The Pheanstalk library is not available.');
 			throw new \Temma\Exceptions\Database('The Pheanstalk library is not available.', \Temma\Exceptions\Database::FUNDAMENTAL);
 		}
-		$this->_pheanstalk = \Pheanstalk\Pheanstalk::create($this->_host, $this->_port, null, new \Pheanstalk\Values\Timeout(self::RECEIVE_TIMEOUT));
+		// the stream implementation is used, even if the sockets extension is available: its waits are resumed after a
+		// signal (a signal received by a worker, to stop it, would otherwise interrupt the current command and close the
+		// connection)
+		$socketFactory = new \Pheanstalk\SocketFactory($this->_host, $this->_port, \Pheanstalk\Values\SocketImplementation::STREAM,
+		                                               null, new \Pheanstalk\Values\Timeout(self::RECEIVE_TIMEOUT));
+		$this->_pheanstalk = \Pheanstalk\Pheanstalk::createWithFactory($socketFactory);
 	}
 	/** Close the connection. */
 	public function disconnect() {
@@ -153,10 +159,11 @@ class Beanstalk extends \Temma\Base\Datasource {
 		return ($this->_tube);
 	}
 	/**
-	 * Tell Beanstalkd that the given job is still processing,
-	 * avoiding to reschedule it.
+	 * Tell Beanstalkd that the given job is still processing, avoiding to reschedule it: its time to run starts again.
+	 * The job must have been reserved (with read() or get()) by this object, without disconnection since.
 	 * @param	string	$id	Job identifier.
 	 * @return	\Temma\Datasources\Beanstalk	The current object.
+	 * @throws	\Pheanstalk\Exception\JobNotFoundException	If the job doesn't exist or is not reserved by this object.
 	 * @throws	\Exception	If an error occurred.
 	 */
 	public function touch(string $id) : \Temma\Datasources\Beanstalk {
@@ -168,7 +175,7 @@ class Beanstalk extends \Temma\Base\Datasource {
 	}
 	/**
 	 * Bury a job: it is kept by Beanstalkd, but it is not delivered anymore until it is kicked (see kick()).
-	 * Useful to put aside a job whose processing has failed, instead of removing it.
+	 * Useful to put aside a job whose processing has failed, instead of removing it. Its priority is reset to 1024.
 	 * The job must have been reserved (with read() or get()) by this object, without disconnection since.
 	 * @param	string	$id	Job identifier.
 	 * @return	\Temma\Datasources\Beanstalk	The current object.
@@ -222,17 +229,20 @@ class Beanstalk extends \Temma\Base\Datasource {
 	 * Put a reserved job back in the queue, optionally with a delay before it is delivered again.
 	 * Useful to process again a job whose processing has failed, after a while.
 	 * The job must have been reserved (with read() or get()) by this object, without disconnection since.
-	 * @param	string	$id	Job identifier.
-	 * @param	int	$delay	(optional) Number of seconds to wait before the job is delivered again (0 by default).
+	 * @param	string	$id		Job identifier.
+	 * @param	int	$delay		(optional) Number of seconds to wait before the job is delivered again (0 by default).
+	 * @param	?int	$priority	(optional) New priority of the job (0 is the most urgent). Default priority (1024) if
+	 *					null (Beanstalkd doesn't keep the previous priority).
 	 * @return	\Temma\Datasources\Beanstalk	The current object.
 	 * @throws	\Pheanstalk\Exception\JobNotFoundException	If the job doesn't exist or is not reserved by this object.
 	 * @throws	\Exception	If an error occurred.
 	 */
-	public function release(string $id, int $delay=0) : \Temma\Datasources\Beanstalk {
+	public function release(string $id, int $delay=0, ?int $priority=null) : \Temma\Datasources\Beanstalk {
 		if (!$this->_enabled)
 			return ($this);
 		$this->connect();
-		$this->_pheanstalk->release(new \Pheanstalk\Values\JobId($id), \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_PRIORITY, max(0, $delay));
+		$priority ??= \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_PRIORITY;
+		$this->_pheanstalk->release(new \Pheanstalk\Values\JobId($id), min(4294967295, max(0, $priority)), min(4294967295, max(0, $delay)));
 		return ($this);
 	}
 	/**
@@ -247,6 +257,8 @@ class Beanstalk extends \Temma\Base\Datasource {
 	 *			"reserves", "releases", "buries", "kicks" and "timeouts" (number of times the job was reserved,
 	 *			released, buried, kicked, and put back in the queue because its reservation expired), or null if
 	 *			the job doesn't exist. Null if the data source is disabled.
+	 * @throws	\Temma\Exceptions\Database	If the statistics of the job can't be read (Beanstalkd may return a negative
+	 *						time left for a job whose reservation is expired).
 	 * @throws	\Exception	If an error occurred.
 	 */
 	public function stats(?string $id=null) : ?array {
@@ -261,6 +273,10 @@ class Beanstalk extends \Temma\Base\Datasource {
 				$stats = $this->_pheanstalk->statsJob(new \Pheanstalk\Values\JobId($id));
 			} catch (\Pheanstalk\Exception\JobNotFoundException $e) {
 				return (null);
+			} catch (\TypeError $e) {
+				// Pheanstalk can't read some values returned by Beanstalkd (negative time left of an expired reservation)
+				throw new \Temma\Exceptions\Database("Unable to read the statistics of the job '$id': unexpected value returned by Beanstalkd " .
+				                                     "(its reservation may be expired).", \Temma\Exceptions\Database::QUERY, $e);
 			}
 			return ([
 				'tube'     => $stats->tube->value,
@@ -352,8 +368,9 @@ class Beanstalk extends \Temma\Base\Datasource {
 
 	/* ********** STANDARD REQUESTS ********** */
 	/**
-	 * Remove a message from Beanstalkd.
+	 * Remove a message from Beanstalkd (the job may belong to any tube).
 	 * @param	string	$id	Job identifier.
+	 * @throws	\Pheanstalk\Exception\JobNotFoundException	If the job doesn't exist, or is reserved by another connection.
 	 * @throws	\Exception	If an error occurred.
 	 */
 	public function remove(string $id) : void {
@@ -376,6 +393,8 @@ class Beanstalk extends \Temma\Base\Datasource {
 	 * Get a message from Beanstalkd.
 	 * Without wait duration, the method waits as long as necessary, until a message is available (it is returned as
 	 * soon as it is available). With a wait duration, null is returned if no message is available in time.
+	 * A wait is not interrupted by a signal (it is resumed): to be able to stop on a signal, use a wait duration (e.g.
+	 * get('', null, 20)) and check the stop condition between two calls.
 	 * @param	string	$key			Not used, should be an empty string.
 	 * @param	mixed	$defaultOrCallback	(optional) Not used.
 	 * @param	mixed	$options		(optional) Number of seconds to wait for a message (0 to return immediately,
@@ -441,7 +460,8 @@ class Beanstalk extends \Temma\Base\Datasource {
 	 * @param	mixed	$options	(optional) Associative array with the optional keys "priority" (0 is the most urgent,
 	 *					1024 by default), "delay" (number of seconds before the message is ready, 0 by
 	 *					default) and "ttr" (time to run: number of seconds a worker can keep the message
-	 *					reserved before it is put back in the queue, 60 by default).
+	 *					reserved before it is put back in the queue, 60 by default). Values are limited to
+	 *					the range accepted by Beanstalkd; non-numeric values are replaced by the default ones.
 	 * @return	?string	Job identifier (null if the message was removed or if the datasource is disabled).
 	 * @throws	\Exception	If an error occurred.
 	 */
@@ -455,12 +475,14 @@ class Beanstalk extends \Temma\Base\Datasource {
 		$this->connect();
 		// add message
 		$this->_pheanstalk->useTube(new \Pheanstalk\Values\TubeName($this->_tube));
+		// options, limited to the values accepted by Beanstalkd (32-bit unsigned integers)
 		$options = is_array($options) ? $options : [];
+		$limit = fn(mixed $value, int $default, int $min) : int => (int)min(4294967295, max($min, (is_numeric($value) ? (float)$value : $default)));
 		$jobId = $this->_pheanstalk->put(
 			$data,
-			(int)($options['priority'] ?? \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_PRIORITY),
-			max(0, (int)($options['delay'] ?? \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_DELAY)),
-			max(1, (int)($options['ttr'] ?? \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_TTR)),
+			$limit(($options['priority'] ?? null), \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_PRIORITY, 0),
+			$limit(($options['delay'] ?? null), \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_DELAY, 0),
+			$limit(($options['ttr'] ?? null), \Pheanstalk\Contract\PheanstalkPublisherInterface::DEFAULT_TTR, 1),
 		);
 		return ($jobId->getId());
 	}
@@ -468,7 +490,7 @@ class Beanstalk extends \Temma\Base\Datasource {
 	 * Add multiple messages in Beanstalkd.
 	 * @param	array	$data		List of raw messages (strings; numbers are converted to strings).
 	 *					Null values are ignored (no message is removed).
-	 * @param	mixed	$options	(optional) Not used.
+	 * @param	mixed	$options	(optional) Options of the messages (see write()).
 	 * @return	int	The number of sent messages.
 	 * @throws	\Temma\Exceptions\Database	If a message is not a string or a number (nothing is sent).
 	 * @throws	\Exception	If an error occurred (the previous messages have been sent).
@@ -506,6 +528,8 @@ class Beanstalk extends \Temma\Base\Datasource {
 	 * Get a message from Beanstalkd.
 	 * Without wait duration, the method waits as long as necessary, until a message is available (it is returned as
 	 * soon as it is available). With a wait duration, null is returned if no message is available in time.
+	 * A wait is not interrupted by a signal (it is resumed): to be able to stop on a signal, use a wait duration (e.g.
+	 * get('', null, 20)) and check the stop condition between two calls.
 	 * @param	string	$key			Not used, should be an empty string.
 	 * @param	mixed	$defaultOrCallback	(optional) Not used.
 	 * @param	mixed	$options		(optional) Number of seconds to wait for a message (0 to return immediately,
@@ -538,6 +562,7 @@ class Beanstalk extends \Temma\Base\Datasource {
 	 * @param	mixed	$data		(optional) Message data, JSON-encoded. The message is removed if the value is not given or if it is null.
 	 * @param	mixed	$options	(optional) Options of the message (see write()).
 	 * @return	?string	Job identifier (null if the message was removed or if the datasource is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the data can't be JSON-encoded.
 	 * @throws	\Exception	If an error occurred.
 	 */
 	public function set(string $id, mixed $data=null, mixed $options=null) : ?string {
@@ -547,26 +572,46 @@ class Beanstalk extends \Temma\Base\Datasource {
 			$this->remove($id);
 			return (null);
 		}
-		return ($this->write($id, json_encode($data), $options));
+		// (the UTF-8 characters are not escaped: the size of the message, limited by Beanstalkd, is the size of the text)
+		$json = self::_jsonEncode($data);
+		if ($json === false)
+			throw new \Temma\Exceptions\Database('Unable to JSON-encode the message: ' . json_last_error_msg(), \Temma\Exceptions\Database::QUERY);
+		return ($this->write($id, $json, $options));
 	}
 	/**
 	 * Add multiple messages in Beanstalkd. Each message is JSON-encoded.
 	 * @param	array	$data		List of message data. Null values are ignored (no message is removed).
-	 * @param	mixed	$options	(optional) Not used.
+	 * @param	mixed	$options	(optional) Options of the messages (see write()).
 	 * @return	int	The number of sent messages (0 if the datasource is disabled).
+	 * @throws	\Temma\Exceptions\Database	If a value can't be JSON-encoded (no message is sent).
 	 * @throws	\Exception	If an error occurred (the previous messages have been sent).
 	 */
 	public function mSet(array $data, mixed $options=null) : int {
-		return (parent::mSet($data, $options));
+		if (!$this->_enabled)
+			return (0);
+		// null values are not encoded, so mWrite() ignores them
+		foreach ($data as $key => $value) {
+			if ($value === null)
+				continue;
+			if (($data[$key] = self::_jsonEncode($value)) === false)
+				throw new \Temma\Exceptions\Database('Unable to JSON-encode the message: ' . json_last_error_msg(), \Temma\Exceptions\Database::QUERY);
+		}
+		return ($this->mWrite($data, $options));
 	}
 
 	/* ********** TOOLS ********** */
 	/**
-	 * Tell if a string is a valid job identifier (positive integer, 20 digits at most).
+	 * Tell if a string is a valid job identifier (integer between 1 and 18446744073709551615, the maximum accepted by
+	 * Beanstalkd; 20 characters at most, leading zeros included).
 	 * @param	string	$id	The identifier.
 	 * @return	bool	True if the identifier is valid.
 	 */
 	static public function isValidId(string $id) : bool {
-		return (ctype_digit($id) && (strlen($id) <= 20));
+		if (!ctype_digit($id) || (mb_strlen($id, 'ascii') > 20))
+			return (false);
+		$id = ltrim($id, '0');
+		$length = mb_strlen($id, 'ascii');
+		return (($length > 0) && (($length < 20) || (($length == 20) && (strcmp($id, '18446744073709551615') <= 0))));
 	}
 }
+

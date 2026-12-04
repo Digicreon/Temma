@@ -2,9 +2,9 @@
 <?php
 
 /**
- * Validation script for the JSON deserialization of the Serializer helper.
+ * Validation script for the JSON serialization and deserialization of the Serializer helper.
  * Checks the decoding of JSON streams with comments and trailing commas, the reading of JSON files,
- * and the error management.
+ * the error management, and the encoding (UTF-8 characters not escaped).
  */
 
 require_once(__DIR__ . '/../lib/Temma/Base/Autoload.php');
@@ -77,6 +77,8 @@ check("scalar root values are decoded, including null", function() {
 	return (TµSerializer::decodeJson('42') === 42 && TµSerializer::decodeJson('"text"') === 'text' &&
 	        TµSerializer::decodeJson('null') === null && TµSerializer::decodeJson('false') === false);
 });
+check("encodeJson() doesn't escape the UTF-8 characters",
+      fn() => (TµSerializer::encodeJson(['text' => 'été 😀'], false) === '{"text":"été 😀"}'));
 check("a round trip with encodeJson() preserves the data", function() {
 	$data = ['name' => 'Alice', 'list' => [1, 2.5, true, null], 'nested' => ['a' => ['b' => 'c']]];
 	return (TµSerializer::decodeJson(TµSerializer::encodeJson($data)) === $data);
@@ -140,3 +142,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

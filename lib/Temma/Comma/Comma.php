@@ -27,6 +27,8 @@ class Comma {
 	private array $_params = [];
 	/** Path to the configuration file, if forced on the command line. */
 	private ?string $_forcedConfigPath = null;
+	/** True if the log messages are written on the error output (false with the "nostderr" option). */
+	private bool $_logToStdErr = true;
 	/** Configured log levels. */
 	private null|string|array $_usedLogLevels = null;
 	/** Configuration object. */
@@ -47,6 +49,17 @@ class Comma {
 	}
 	/**
 	 * Comma execution.
+	 * The status returned by the action is the exit code of the command; a flow control exception (FlowHalt,
+	 * FlowStop...) ends the command the same way, with its status as exit code, without message nor log.
+	 * An exception or an error raised by the command which stops it is logged (except the HTTP 500 error created by the
+	 * controller, already logged by it) and displayed, and the exit code is 1; its stack trace is also written on the
+	 * error output when the log level of the 'Temma/Cli' class is DEBUG (single log level, level of the class, or
+	 * default level).
+	 * An error raised when a data source or a log manager is created (invalid DSN, error in a constructor...) is
+	 * processed the same way.
+	 * The messages which can't be written in the log file (full disk...) are lost, without stopping the command. If a
+	 * log manager raises an error when the error of the command is logged, the error of the command is displayed
+	 * anyway.
 	 */
 	public function exec() : void {
 		global $temma;
@@ -64,8 +77,30 @@ class Comma {
 		/* *** Create Loader object (dependency injection container). *** */
 		$this->_initLoader();
 
+		/* *** Configure the log outputs (log file and log managers). *** */
+		try {
+			$this->_configureLog();
+		} catch (\Temma\Exceptions\Framework $e) {
+			// log manager which doesn't exist or is not valid: the error is logged (in the log file, if it is configured),
+			// and displayed
+			try {
+				TµLog::log('Temma/Base', 'ERROR', $e->getMessage());
+			} catch (\Throwable) {
+				// a log manager raised an error: the error is displayed anyway
+			}
+			print(TµAnsi::block('alert', $e->getMessage()));
+			exit(1);
+		}
+
 		/* *** Connect to data sources. *** */
-		$this->_loadDatasources();
+		try {
+			$this->_loadDatasources();
+		} catch (\Throwable $e) {
+			// the error (invalid DSN, error raised by a data source object...) is logged and displayed like an error of
+			// the command
+			$this->_showError($e);
+			exit(1);
+		}
 
 		/* *** Check controller object. *** */
 		$this->_checkController();
@@ -78,19 +113,96 @@ class Comma {
 		try {
 			$status = $executorController->_subProcess($this->_objectName, $this->_methodName);
 			exit((int)$status);
-		} catch (\Exception $e) {
-			// display errors
-			$message = $e->getMessage() ?: 'Error';
-			print("\n");
-			print(TµAnsi::block('alert', $message));
-			// if the loglevel is DEBUG, shows the stacktrace
-			if (($this->_usedLogLevels['Temma/Cli'] ?? null) == TµLog::DEBUG)
-				throw $e;
+		} catch (\Temma\Exceptions\Flow $fe) {
+			// flow control exception (FlowHalt...): same as the status returned by the action
+			exit((int)$fe->getCode());
+		} catch (\Throwable $e) {
+			// the command is stopped: the error is logged and displayed
+			$this->_showError($e);
 			exit(1);
 		}
 	}
 
 	/* ********** PRIVATE METHODS ********** */
+	/**
+	 * Log and display an error which stops the command (error of the command, or of the creation of a data source or of
+	 * a log manager).
+	 * The error is logged with the place where the exception was thrown. An error converted by the controller (HTTP 500
+	 * error created by \Temma\Web\Controller, whose previous exception is the original one) has already been logged
+	 * by the controller, and the message of the original exception is displayed. If the log level of the 'Temma/Cli'
+	 * class is DEBUG, the stack trace of the original exception is written on the error output. If a log manager raises
+	 * an error when the error is logged, the error is displayed anyway.
+	 * @param	\Throwable	$e	The exception or the error.
+	 */
+	private function _showError(\Throwable $e) : void {
+		$isConverted = ($e instanceof \Temma\Exceptions\Http) && ($e->getCode() == 500) && $e->getPrevious() &&
+		               ($e->getFile() === (new \ReflectionClass(\Temma\Web\Controller::class))->getFileName());
+		$originalException = $isConverted ? $e->getPrevious() : $e;
+		if (!$isConverted) {
+			try {
+				TµLog::log('Temma/Cli', 'ERROR', 'Error [' . $e->getFile() . ':' . $e->getLine() . ']: ' . get_class($e) . ": '" . $e->getMessage() . "'.");
+			} catch (\Throwable) {
+				// a log manager raised an error: the error is displayed anyway
+			}
+		}
+		$message = $originalException->getMessage() ?: 'Error';
+		print("\n");
+		print(TµAnsi::block('alert', $message));
+		// if the loglevel of the 'Temma/Cli' class is DEBUG (single loglevel, loglevel of the class, or default
+		// loglevel), the stack trace of the original exception is displayed on the error output (control characters
+		// are replaced, the trace may contain user data)
+		$cliLogLevel = is_array($this->_usedLogLevels) ?
+		               ($this->_usedLogLevels['Temma/Cli'] ?? $this->_usedLogLevels[TµLog::DEFAULT_CLASS] ?? null) :
+		               $this->_usedLogLevels;
+		if ($cliLogLevel == TµLog::DEBUG) {
+			$trace = get_class($originalException) . ' [' . $originalException->getFile() . ':' . $originalException->getLine() . "]\n" .
+			         $originalException->getTraceAsString() . "\n";
+			file_put_contents('php://stderr', (string)preg_replace('/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u', '?', mb_scrub($trace, 'UTF-8')));
+		}
+	}
+	/**
+	 * Configure the log outputs defined in the configuration, in addition to the standard error output (disabled by the
+	 * "nostderr" option): the log file and the log managers.
+	 * The log file is used only if it already exists, can be written by the current user, and is not a symbolic link: the
+	 * command line never creates it (a file created by another user than the one of the web server could not be written
+	 * by the web server), and a command executed by root never writes in the target of a link. An output stream
+	 * ("php://stdout"...) is always used, except "php://stderr" if the messages are already written on the error output.
+	 * The writing errors of the log file are ignored (full disk...): the messages which can't be written in it are lost,
+	 * without stopping the command.
+	 * An error raised when a log manager is created (by its constructor...) is logged and displayed like an error of the
+	 * command (see _showError()), and the command is stopped with the exit code 1.
+	 * @throws	\Temma\Exceptions\Framework	If a log manager doesn't exist or is not valid.
+	 */
+	private function _configureLog() : void {
+		// log file
+		$logPath = $this->_config->logPath;
+		if ($logPath && str_starts_with($logPath, 'php://')) {
+			if (($logPath != 'php://stderr') || !$this->_logToStdErr)
+				TµLog::setLogFile($logPath, true);
+		} else if ($logPath && is_file($logPath) && !is_link($logPath) && is_writable($logPath)) {
+			TµLog::setLogFile($logPath, true);
+		}
+		// log managers
+		$logManagers = $this->_config->logManager;
+		if (!$logManagers)
+			return;
+		foreach ((array)$logManagers as $managerName) {
+			// creation of the log manager (an error raised by its constructor stops the command)
+			try {
+				$manager = $this->_loader->get($managerName);
+			} catch (\Throwable $e) {
+				$this->_showError($e);
+				exit(1);
+			}
+			if (!$manager)
+				throw new \Temma\Exceptions\Framework("Log manager '$managerName' doesn't exist.", \Temma\Exceptions\Framework::CONFIG);
+			if (!($manager instanceof \Temma\Web\LogManager))
+				throw new \Temma\Exceptions\Framework("Log manager '$managerName' doesn't implement the \\Temma\\Web\\LogManager interface.", \Temma\Exceptions\Framework::CONFIG);
+			TµLog::addCallback(function($traceId, $text, $priority, $class) use ($manager) {
+				$manager->log($traceId, $text, $priority, $class);
+			});
+		}
+	}
 	/** Check controller object. */
 	private function _checkController() : void {
 		if (!class_exists($this->_objectName)) {
@@ -147,7 +259,7 @@ class Comma {
 		$logLevels = $this->_config->logLevels;
 		$this->_usedLogLevels = TµLog::checkLogLevel($logLevels);
 		if (!$this->_usedLogLevels && is_array($logLevels)) {
-			$this->_usedLogLevels = []; 
+			$this->_usedLogLevels = [];
 			foreach ($logLevels as $class => $level) {
 				if (($level = TµLog::checkLogLevel($level)))
 					$this->_usedLogLevels[$class] = $level;
@@ -173,6 +285,7 @@ class Comma {
 			// stderr management
 			if ($_SERVER['argv'][0] == 'nostderr') {
 				TµLog::logToStdErr(false);
+				$this->_logToStdErr = false;
 				array_shift($_SERVER['argv']);
 				continue;
 			}

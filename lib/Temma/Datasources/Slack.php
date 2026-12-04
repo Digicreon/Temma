@@ -151,7 +151,7 @@ class Slack extends \Temma\Base\Datasource {
 			throw new \Temma\Exceptions\Database("Bad Slack message parameter.", \Temma\Exceptions\Database::FUNDAMENTAL);
 		$data['channel'] = $channel;
 		// send the message
-		$json = json_encode($data);
+		$json = json_encode($data, JSON_UNESCAPED_UNICODE);
 		$curl = curl_init($this->_webhook);
 		curl_setopt($curl, CURLOPT_CUSTOMREQUEST, 'POST');
 		curl_setopt($curl, CURLOPT_POST, true);

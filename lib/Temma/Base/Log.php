@@ -26,6 +26,13 @@ use \Temma\Exceptions\IO as TµIOException;
  * \Temma\Base\Log::fullLog('ERROR', "Error message.", __FILE__, __LINE__);
  * </code>
  *
+ * Each written message is cleaned, as it may contain user data: carriage returns are converted to line feeds; the
+ * line feeds at the end of the message are removed; the following lines of a multi-line message are indented with a
+ * tab (unless they already start with a tab; lines starting with a space, like those of print_r(), are indented too),
+ * so a message can't forge other log lines; the control and formatting characters (ESC, C1 characters,
+ * bidirectional controls..., except line feeds and tabs) and the invalid UTF-8 sequences are replaced by question
+ * marks. The callbacks (and the log managers) receive the cleaned message.
+ *
  * <b>Log thresholds</b>
  *
  * It is possible to define a criticity threshold. All messages with a criticity below this
@@ -33,9 +40,11 @@ use \Temma\Exceptions\IO as TµIOException;
  * There is six criticity levels:
  * - DEBUG : debugging message (lowest criticity)
  * - INFO : informational message (default level for messages without a given criticity)
- * - NOTE : notification; normal but significant message (default threshold)
- * - WARN : alert message; the application doesn't work as it should, but it could continue to run.
- * - ERROR : error message; the application doesn't work as it should and must stop.
+ * - NOTE : notification; normal but significant message (default threshold of this object; the framework and the
+ *          command line use WARN when no threshold is configured)
+ * - WARN : alert message; something doesn't work as it should, but the current processing (HTTP request, asynchronous
+ *          task...) can continue.
+ * - ERROR : error message; something doesn't work as it should and the current processing must stop.
  * - CRIT : critical error message; the application may damage its environment (filesystem or database).
  *
  * <code>
@@ -47,7 +56,8 @@ use \Temma\Exceptions\IO as TµIOException;
  * \Temma\Base\Log::log('NOTE', "Notification");
  * </code>
  *
- * The path to the log file is set by calling the \Temma\Base\setLogFile($path) method.
+ * The path to the log file is set by calling the \Temma\Base\Log::setLogFile($path) method. If the log file can't be
+ * written, an exception is thrown, unless the writing errors are ignored (second parameter of setLogFile()).
  *
  * <b>Log classes</b>
  *
@@ -79,9 +89,9 @@ class Log {
 	const INFO = 'INFO';
 	/** Constant - notification; normal but significant message (default threshold). */
 	const NOTE = 'NOTE';
-	/** Constant - alert message; the application doesn't work as it should but it could continue to run. */
+	/** Constant - alert message; something doesn't work as it should, but the current processing can continue. */
 	const WARN = 'WARN';
-	/** Constant - error message; the application doesn't work as it should and it must stop. */
+	/** Constant - error message; something doesn't work as it should and the current processing must stop. */
 	const ERROR = 'ERROR';
 	/** Constant - critical error message; the application may damage its environment (filesystem or database). */
 	const CRIT = 'CRIT';
@@ -109,6 +119,8 @@ class Log {
 	static private ?string $_requestId = null;
 	/** Path to the log file. */
 	static private ?string $_logPath = null;
+	/** Flag: the writing errors of the log file are ignored. */
+	static private bool $_ignoreLogFileErrors = false;
 	/** List of callback functions that must be called to write custom log messages. */
 	static private array $_logCallbacks = [];
 	/** Flag for STDOUT writing. */
@@ -128,15 +140,21 @@ class Log {
 
 	/* ********** PUBLIC METHODS ********** */
 	/**
-	 * Set the path ot the log file.
-	 * @param	string	$path	Path to the log file.
+	 * Set the path of the log file.
+	 * @param	string	$path		Path to the log file.
+	 * @param	bool	$ignoreErrors	(optional) True to ignore the writing errors of the log file: the messages which
+	 *					can't be written in it are lost, without exception nor PHP warning. False by default:
+	 *					a writing error throws an exception.
 	 */
-	static public function setLogFile(string $path) : void {
+	static public function setLogFile(string $path, bool $ignoreErrors=false) : void {
 		self::$_enable = true;
 		self::$_logPath = $path;
+		self::$_ignoreLogFileErrors = $ignoreErrors;
 	}
 	/**
 	 * Add a callback function, that will be used to write custom log messages.
+	 * The function receives the request identifier, the cleaned message (see the class documentation), the criticity
+	 * level and the log class.
 	 * @param	callable	$func	The callback function.
 	 */
 	static public function addCallback(callable $func) : void {
@@ -256,11 +274,11 @@ class Log {
 				foreach ($backtrace as $trace) {
 					if (++$offset < 2)
 						continue;
-					$txt .= "\n\t#" . ($offset - 1) . '  ' . 
-						($trace['class'] ?? '') . 
-						($trace['type'] ?? '') . 
+					$txt .= "\n\t#" . ($offset - 1) . '  ' .
+						($trace['class'] ?? '') .
+						($trace['type'] ?? '') .
 						$trace['function'] . '() called at [' .
-						($trace['file'] ?? '') . ':' . 
+						($trace['file'] ?? '') . ':' .
 						($trace['line'] ?? '') . ']';
 				}
 			}
@@ -311,7 +329,7 @@ class Log {
 	 * @param	string|null	$class			Log class of the message. Could be null.
 	 * @param	string|null	$priority		Criticity level of the message. Could be null.
 	 * @param	string		$message		Text message.
-	 * @throws	\Temma\Exceptions\IO		If there was a writing error.
+	 * @throws	\Temma\Exceptions\IO		If the log file can't be written (unless the writing errors are ignored).
 	 */
 	static private function _writeLog(?string $class, ?string $priority, string $message) : void {
 		if (!self::$_enable)
@@ -319,6 +337,9 @@ class Log {
 		if (is_null(self::$_requestId)) {
 			self::$_requestId = substr(base_convert(bin2hex(random_bytes(3)), 16, 36), 0, 4);
 		}
+		// the message can't forge log lines (the following lines of a multi-line message are indented) nor contain
+		// terminal control sequences (the control characters are replaced by question marks); it may contain user data
+		$message = self::_cleanMessage($message);
 		// create the message
 		$text = date('c') . ' [' . self::$_requestId . '] ' . (isset(self::LABELS[$priority]) ? (self::LABELS[$priority] . ' ') : '');
 		if (!empty($class) && $class != self::DEFAULT_CLASS)
@@ -343,10 +364,26 @@ class Log {
 		// output: log file
 		if (self::$_logPath) {
 			$path = self::$_logPath;
-			$flags = (substr($path, 0, 6) != 'php://') ? FILE_APPEND : null;
-			if (file_put_contents($path, $text, $flags) === false)
+			$flags = (!str_starts_with($path, 'php://')) ? FILE_APPEND : 0;
+			if (self::$_ignoreLogFileErrors)
+				@file_put_contents($path, $text, $flags);
+			else if (file_put_contents($path, $text, $flags) === false)
 				throw new TµIOException("Unable to write on log file '$path'.", TµIOException::UNWRITABLE);
 		}
+	}
+	/**
+	 * Clean a log message: carriage returns become line feeds, invalid UTF-8 sequences and control characters (except
+	 * line feeds and tabs) are replaced by question marks, the final line feeds are removed, and the following lines of
+	 * a multi-line message are indented with a tab (unless they already start with a tab), so they can't be confused
+	 * with other log lines.
+	 * @param	string	$message	The message.
+	 * @return	string	The cleaned message.
+	 */
+	static private function _cleanMessage(string $message) : string {
+		$message = str_replace(["\r\n", "\r"], "\n", mb_scrub($message, 'UTF-8'));
+		$message = (string)preg_replace('/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u', '?', $message);
+		$message = rtrim($message, "\n");
+		return ((string)preg_replace('/\n(?!\t)/', "\n\t", $message));
 	}
 }
 

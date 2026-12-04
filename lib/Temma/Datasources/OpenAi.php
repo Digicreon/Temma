@@ -209,7 +209,7 @@ class OpenAi extends \Temma\Base\Datasource {
 				$payload['max_tokens'] = (int)$options['max_tokens'];
 		}
 		// send request
-		$json = json_encode($payload);
+		$json = json_encode($payload, JSON_UNESCAPED_UNICODE);
 		if ($json === false)
 			throw new \Temma\Exceptions\Database('Unable to JSON-encode the OpenAI request: ' . json_last_error_msg(), \Temma\Exceptions\Database::FUNDAMENTAL);
 		$ch = curl_init();
@@ -248,3 +248,4 @@ class OpenAi extends \Temma\Base\Datasource {
 		return (is_string($content) ? $content : null);
 	}
 }
+

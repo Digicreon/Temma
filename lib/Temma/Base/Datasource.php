@@ -282,7 +282,7 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 		if ($data === null)
 			return (false);
 		if (!is_string($data))
-			$data = json_encode($data);
+			$data = self::_jsonEncode($data);
 		file_put_contents($localPath, $data);
 		return (true);
 	}
@@ -462,7 +462,7 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 			$this->remove($key);
 			return (null);
 		}
-		return ($this->write($key, json_encode($value), $options));
+		return ($this->write($key, self::_jsonEncode($value), $options));
 	}
 	/**
 	 * Multiple set. The values are JSON-encoded, and written using the mWrite() method.
@@ -479,7 +479,7 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 		// null values are not encoded, so mWrite() removes them (key-value data sources) or skips them (other data sources)
 		array_walk($data, function(&$value, $key) {
 			if ($value !== null)
-				$value = json_encode($value);
+				$value = self::_jsonEncode($value);
 		});
 		return ($this->mWrite($data, $options));
 	}
@@ -578,6 +578,21 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 			TµLog::log('Temma/Base', 'INFO', "Unable to write file '$path'.");
 			throw new \Temma\Exceptions\IO("Unable to write file '$path'.", \Temma\Exceptions\IO::UNWRITABLE);
 		}
+	}
+	/**
+	 * JSON-encode a value which is stored in (or sent through) a data source. Every data source must encode its data
+	 * with this method.
+	 * The UTF-8 characters are not escaped: the size of the JSON string is the size of its text. The only exceptions are
+	 * the line and paragraph separators (U+2028 and U+2029, always escaped by PHP), and the U+FFFE and U+FFFF characters,
+	 * which are escaped because some services refuse them (SQS).
+	 * @param	mixed	$value	The value to encode.
+	 * @return	false|string	The JSON string, or false if the value can't be encoded (invalid UTF-8 characters...).
+	 */
+	static protected function _jsonEncode(mixed $value) : false|string {
+		$json = json_encode($value, JSON_UNESCAPED_UNICODE);
+		if ($json === false)
+			return (false);
+		return (str_replace(["\u{FFFE}", "\u{FFFF}"], ['\\ufffe', '\\uffff'], $json));
 	}
 	/**
 	 * Tell if a default value given to a reading method (read(), get(), copyFrom()...) is a callback.

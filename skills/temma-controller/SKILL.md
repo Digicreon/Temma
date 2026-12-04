@@ -118,7 +118,10 @@ Getters return what was defined so far (by the action, plugins or attributes): `
 ## Objects available in a controller
 
 - `$this->_loader`: the dependency injection component; any object may be fetched through it
-  (`$this->_loader->UserDao`, `$this->_loader['\Temma\Utils\Email']`...).
+  (`$this->_loader->UserDao`, `$this->_loader['\Temma\Utils\Email']`...); an undefined key is
+  instantiated as a class, except the keys starting with two underscores (`__myKey`), which
+  return null when they are not defined (never instantiated, nor resolved by the loader's
+  prefixes; e.g. `$this->_loader->__asynkCurrentTask?->touch()`).
 - `$this->_session`: the session (`$this->_session['userId'] = 42;` array-like access).
 - `$this->_config`: access to the configuration (`$this->_config->xtra('section', 'key')`);
   `getTimezone()` / `setTimezone('Europe/Paris')` read or change PHP's timezone (`setTimezone()`

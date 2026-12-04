@@ -8,8 +8,6 @@
 
 namespace Temma\Asynk;
 
-use \Temma\Base\Log as TµLog;
-
 /**
  * Client object used to manage asynchronous calls.
  * This object must be called only by the \Temma\Asynk\Client object.
@@ -17,7 +15,7 @@ use \Temma\Base\Log as TµLog;
 class ClientExec {
 	/** Loader. */
 	private \Temma\Base\Loader $_loader;
-	/** Nom de l'objet à exécuter. */
+	/** Name of the object to execute. */
 	private string $_className;
 
 	/**
@@ -36,7 +34,7 @@ class ClientExec {
 	 */
 	public function __call(string $methodName, array $params) {
 		// create the task
-		$taskId = $this->_loader['\Temma\Asynk\AsynkDao']->createTask($this->_className, $methodName, $params);
+		$this->_loader['\Temma\Asynk\AsynkDao']->createTask($this->_className, $methodName, $params);
 	}
 }
 

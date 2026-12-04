@@ -18,7 +18,7 @@ if (!class_exists('\Aws\Sqs\SqsClient'))
 /**
  * Amazon SQS management object.
  *
- * This object is used to read and write messages from AWS SQS.
+ * This object is used to read and write messages from AWS SQS. Only standard queues are supported (not FIFO queues).
  *
  * To use it, you must copy the "aws.phar" file in the "lib" directory:
  * <tt>wget -O lib/aws.phar https://docs.aws.amazon.com/aws-sdk-php/v3/download/aws.phar</tt>
@@ -176,39 +176,9 @@ class Sqs extends \Temma\Base\Datasource {
 			]);
 		} catch (\Exception $e) {
 			TµLog::log('Temma/Base', 'INFO', "Unable to get AWS SQS queue attributes. Queue='{$this->_url}'.");
-			throw new \Temma\Exceptions\Database('Unable to get SQS queue attributes.', \Temma\Exceptions\Database::QUERY, $e);
+			throw new \Temma\Exceptions\Database('Unable to get SQS queue attributes: ' . $e->getMessage(), \Temma\Exceptions\Database::QUERY, $e);
 		}
 		return ((int)($res['Attributes']['ApproximateNumberOfMessages'] ?? 0));
-	}
-	/**
-	 * Return the approximate number of messages in each state.
-	 * @return	?array	An associative array with the keys "waiting" (messages available for retrieval), "inFlight"
-	 *			(messages received but not yet deleted, whose visibility timeout is not reached) and "delayed"
-	 *			(messages not yet available). Null if the data source is disabled.
-	 * @throws	\Temma\Exceptions\Database	If the queue attributes couldn't be fetched.
-	 */
-	public function stats() : ?array {
-		if (!$this->_enabled)
-			return (null);
-		$this->connect();
-		try {
-			$res = $this->_sqsClient->getQueueAttributes([
-				'QueueUrl'       => $this->_url,
-				'AttributeNames' => [
-					'ApproximateNumberOfMessages',
-					'ApproximateNumberOfMessagesNotVisible',
-					'ApproximateNumberOfMessagesDelayed',
-				],
-			]);
-		} catch (\Exception $e) {
-			TµLog::log('Temma/Base', 'INFO', "Unable to get AWS SQS queue attributes. Queue='{$this->_url}'.");
-			throw new \Temma\Exceptions\Database('Unable to get SQS queue attributes.', \Temma\Exceptions\Database::QUERY, $e);
-		}
-		return ([
-			'waiting'  => (int)($res['Attributes']['ApproximateNumberOfMessages'] ?? 0),
-			'inFlight' => (int)($res['Attributes']['ApproximateNumberOfMessagesNotVisible'] ?? 0),
-			'delayed'  => (int)($res['Attributes']['ApproximateNumberOfMessagesDelayed'] ?? 0),
-		]);
 	}
 
 	/* ********** STANDARD REQUESTS ********** */
@@ -240,12 +210,15 @@ class Sqs extends \Temma\Base\Datasource {
 	 * @param	int	$timeout	Number of seconds before the message is delivered again, counted from now
 	 *					(0 for immediately). SQS limits the visibility timeout to 12 hours after the
 	 *					reception of the message: the timeout is reduced if needed (with a margin of
-	 *					one minute). If the message was received more than 12 hours ago, nothing is done.
-	 * @return	int	The applied visibility timeout, in seconds (0 if the data source is disabled or if nothing was done).
+	 *					one minute). If the message was received more than 12 hours minus this margin
+	 *					ago, nothing is done.
+	 * @return	?int	The applied visibility timeout, in seconds (0 if the data source is disabled), or null if nothing
+	 *			was done (message received more than 12 hours minus one minute ago).
 	 * @throws	\Temma\Exceptions\Database	If the identifier is not valid.
-	 * @throws	\Exception	If the visibility timeout couldn't be changed.
+	 * @throws	\Exception	If the visibility timeout couldn't be changed (exception of the AWS SDK, for instance
+	 *				"MessageNotInflight" if the visibility timeout of the message has expired).
 	 */
-	public function changeVisibility(string $id, int $timeout) : int {
+	public function changeVisibility(string $id, int $timeout) : ?int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
@@ -258,7 +231,7 @@ class Sqs extends \Temma\Base\Datasource {
 		// the message was received more than 12 hours ago: its receipt handle is not valid anymore, the message will be
 		// delivered again at the end of its current visibility timeout
 		if ($maximum <= 0)
-			return (0);
+			return (null);
 		$timeout = max(0, min($timeout, $maximum));
 		try {
 			$this->_sqsClient->changeMessageVisibility([
@@ -271,6 +244,46 @@ class Sqs extends \Temma\Base\Datasource {
 			throw $e;
 		}
 		return ($timeout);
+	}
+	/**
+	 * Return the long polling wait duration defined in the DSN.
+	 * A duration greater than 0 activates the long polling: a reception waits up to this duration for messages (for
+	 * instance, an Asynk worker waits for the next task instead of sleeping between two loops). With 0, the reception
+	 * returns immediately (short polling).
+	 * @return	?int	The duration in seconds (0 to 20), or null if it is not defined (the setting of the queue is used).
+	 */
+	public function getWaitPolling() : ?int {
+		return ($this->_waitPolling);
+	}
+	/**
+	 * Return the approximate number of messages in each state.
+	 * @return	?array	An associative array with the keys "waiting" (messages available for retrieval), "inFlight"
+	 *			(messages received but not yet deleted, whose visibility timeout is not reached) and "delayed"
+	 *			(messages not yet available). Null if the data source is disabled.
+	 * @throws	\Temma\Exceptions\Database	If the queue attributes couldn't be fetched.
+	 */
+	public function stats() : ?array {
+		if (!$this->_enabled)
+			return (null);
+		$this->connect();
+		try {
+			$res = $this->_sqsClient->getQueueAttributes([
+				'QueueUrl'       => $this->_url,
+				'AttributeNames' => [
+					'ApproximateNumberOfMessages',
+					'ApproximateNumberOfMessagesNotVisible',
+					'ApproximateNumberOfMessagesDelayed',
+				],
+			]);
+		} catch (\Exception $e) {
+			TµLog::log('Temma/Base', 'INFO', "Unable to get AWS SQS queue attributes. Queue='{$this->_url}'.");
+			throw new \Temma\Exceptions\Database('Unable to get SQS queue attributes: ' . $e->getMessage(), \Temma\Exceptions\Database::QUERY, $e);
+		}
+		return ([
+			'waiting'  => (int)($res['Attributes']['ApproximateNumberOfMessages'] ?? 0),
+			'inFlight' => (int)($res['Attributes']['ApproximateNumberOfMessagesNotVisible'] ?? 0),
+			'delayed'  => (int)($res['Attributes']['ApproximateNumberOfMessagesDelayed'] ?? 0),
+		]);
 	}
 	/**
 	 * Remove all messages from an SQS queue.
@@ -333,7 +346,7 @@ class Sqs extends \Temma\Base\Datasource {
 			time(),
 		];
 		return ([
-			'id'           => json_encode($id),
+			'id'           => json_encode($id, JSON_UNESCAPED_UNICODE),
 			'data'         => $messages[0]['Body'],
 			'receiveCount' => (int)($messages[0]['Attributes']['ApproximateReceiveCount'] ?? 1),
 		]);
@@ -473,6 +486,7 @@ class Sqs extends \Temma\Base\Datasource {
 	 * @param	mixed	$data		(optional) Message data. The data is deleted if the value is not given or if it is null.
 	 * @param	mixed	$options	(optional) Not used.
 	 * @return	?string	Message identifier (null if the message was removed or if the datasource is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the data can't be JSON-encoded (no message is sent).
 	 * @throws	\Exception	If the message couldn't be sent or removed.
 	 */
 	public function set(string $id, mixed $data=null, mixed $options=null) : ?string {
@@ -482,17 +496,31 @@ class Sqs extends \Temma\Base\Datasource {
 			$this->remove($id);
 			return (null);
 		}
-		return ($this->write($id, json_encode($data), $options));
+		// (the UTF-8 characters are not escaped: the size of the message, limited by SQS, is the size of the text)
+		$json = self::_jsonEncode($data);
+		if ($json === false)
+			throw new \Temma\Exceptions\Database('Unable to JSON-encode the message: ' . json_last_error_msg(), \Temma\Exceptions\Database::QUERY);
+		return ($this->write($id, $json, $options));
 	}
 	/**
 	 * Add multiple messages in SQS. Each message is JSON-encoded.
 	 * @param	array	$data		List of message data. Null values are ignored (no message is removed).
 	 * @param	mixed	$options	(optional) Not used.
 	 * @return	int	The number of sent messages (0 if the datasource is disabled).
+	 * @throws	\Temma\Exceptions\Database	If a value can't be JSON-encoded (no message is sent).
 	 * @throws	\Exception	If a batch couldn't be sent (the previous batches have been sent).
 	 */
 	public function mSet(array $data, mixed $options=null) : int {
-		return (parent::mSet($data, $options));
+		if (!$this->_enabled)
+			return (0);
+		// null values are not encoded, so mWrite() ignores them
+		foreach ($data as $key => $value) {
+			if ($value === null)
+				continue;
+			if (($data[$key] = self::_jsonEncode($value)) === false)
+				throw new \Temma\Exceptions\Database('Unable to JSON-encode the message: ' . json_last_error_msg(), \Temma\Exceptions\Database::QUERY);
+		}
+		return ($this->mWrite($data, $options));
 	}
 
 	/* ********** PRIVATE METHODS ********** */
@@ -505,7 +533,7 @@ class Sqs extends \Temma\Base\Datasource {
 	static private function _getReceiptHandle(string $id) : string {
 		$idParts = json_decode($id, true);
 		$handle = is_array($idParts) ? ($idParts[1] ?? null) : null;
-		if (!is_string($handle) || $handle === '') {
+		if (!is_string($handle) || ($handle === '')) {
 			TµLog::log('Temma/Base', 'INFO', "Bad identifier for SQS message ('$id').");
 			throw new \Temma\Exceptions\Database("Bad identifier for SQS message ('$id').", \Temma\Exceptions\Database::QUERY);
 		}
@@ -520,3 +548,4 @@ class Sqs extends \Temma\Base\Datasource {
 		return (max(0, min($waitPolling, self::MAX_WAIT_POLLING)));
 	}
 }
+

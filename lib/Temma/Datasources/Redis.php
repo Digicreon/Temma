@@ -62,6 +62,25 @@ use \Temma\Base\Log as TµLog;
  *     $keys = $ndb->find('ugc:*');
  *     // search keys and their JSON-decoded values
  *     $result = $ndb->search('ugc:*', true);
+ *
+ *     // lists (JSON-encoded elements)
+ *     $ndb->lPush('tasks', ['id' => 12]);
+ *     $ndb->rPush('tasks', ['id' => 13]);
+ *     $task = $ndb->rPop('tasks');
+ *     $all = $ndb->lRange('tasks');
+ *     // sorted sets (JSON-encoded elements, sorted by score)
+ *     $ndb->zAdd('reminders', time() + 3600, ['id' => 12]);
+ *     $due = $ndb->zRangeByScore('reminders', '-inf', time());
+ *     $ndb->zRem('reminders', ['id' => 12]);
+ *     // hashes (JSON-encoded values)
+ *     $ndb->hSet('users', 'u12', ['name' => 'Alice']);
+ *     $created = $ndb->hSetNx('locks', 'import', time());
+ *     $user = $ndb->hGet('users', 'u12');
+ *     $ndb->hDel('users', 'u12');
+ *     $cursor = null;
+ *     do {
+ *         $users = $ndb->hScan('users', $cursor);
+ *     } while ($cursor);
  * } catch (\Exception $e) {
  *     print("Database error: " . $e->getMessage());
  * }
@@ -90,18 +109,21 @@ class Redis extends \Temma\Base\Datasource {
 		TµLog::log('Temma/Base', 'DEBUG', "\\Temma\\Datasources\\Redis object creation with DSN: '" . self::_maskDsn($dsn) . "'.");
 		// extraction of connection parameters
 		$type = $host = $port = null;
-		if (preg_match('/^redis-sock:\/\/([^#]+)#?(.*)$/', $dsn, $matches)) {
+		$base = '';
+		if (preg_match('/^redis-sock:\/\/(\/[^#]*)#?(.*)$/', $dsn, $matches)) {
 			$type = 'redis';
 			$host = $matches[1];
 			$base = $matches[2];
 			$port = null;
-		} else if (preg_match('/^([^:]+):\/\/([^\/:]+):?(\d+)?\/?(.*)$/', $dsn, $matches)) {
+		} else if (preg_match('/^([^:]+):\/\/([^\/:@?#\s]+):?(\d+)?\/?(.*)$/', $dsn, $matches)) {
 			$type = $matches[1];
 			$host = $matches[2];
 			$port = (!empty($matches[3]) && ctype_digit($matches[3])) ? $matches[3] : self::DEFAULT_REDIS_PORT;
 			$base = $matches[4];
 		}
-		if ($type != 'redis')
+		// the socket path must be absolute, and the base must be a number (a DSN with a password, a path, a query string
+		// or a fragment is refused)
+		if ($type != 'redis' || ($base !== '' && !ctype_digit($base)))
 			throw new \Temma\Exceptions\Database("Invalid Redis DSN '" . self::_maskDsn($dsn) . "'.", \Temma\Exceptions\Database::FUNDAMENTAL);
 		$base = !empty($base) ? $base : self::DEFAULT_REDIS_BASE;
 		// instance creation
@@ -111,8 +133,8 @@ class Redis extends \Temma\Base\Datasource {
 	/**
 	 * Constructor.
 	 * @param	string	$host		Hostname, or path to the Unix socket.
-	 * @param	string	$base		Name of the base to connect to.
-	 * @param	int	$port		(optional) Port number.
+	 * @param	string	$base		Number of the base to connect to.
+	 * @param	?int	$port		(optional) Port number (null for a Unix socket).
 	 */
 	public function __construct(string $host, string $base, ?int $port=null) {
 		$this->_params = [
@@ -129,11 +151,13 @@ class Redis extends \Temma\Base\Datasource {
 
 	/* ********** CONNECTION ********** */
 	/**
-	 * Open the connection.
+	 * Open the connection, if it is not already opened.
+	 * A connection marked as lost by phpredis (failed connection) is opened again. After a failed command, the
+	 * connection is closed (see _ndbCall()), so the next command opens a new one, which selects the base.
 	 * @throws	\Temma\Exceptions\Database	If the connection failed.
 	 */
 	public function connect() : void {
-		if (!$this->_enabled || $this->_ndb)
+		if (!$this->_enabled || ($this->_ndb && $this->_ndb->isConnected()))
 			return;
 		$this->reconnect();
 	}
@@ -153,10 +177,15 @@ class Redis extends \Temma\Base\Datasource {
 				$this->_ndb->connect($this->_params['host'], $this->_params['port']);
 			else
 				$this->_ndb->connect($this->_params['host']);
-			if ($this->_params['base'] != self::DEFAULT_REDIS_BASE && !$this->_ndb->select($this->_params['base']))
-				throw new \Exception("Unable to select dabase '" . $this->_params['base'] . "'.");
-		} catch (\Exception $e) {
-			throw new \Temma\Exceptions\Database('Redis database connexion error: ' . $e->getMessage(), \Temma\Exceptions\Database::CONNECTION);
+			// the base is always selected, even the default one: it checks that the server accepts the commands (a
+			// server which has reached its maximum number of clients accepts the connection, then closes it)
+			if (!$this->_ndb->select($this->_params['base']))
+				throw new \Exception("Unable to select database '" . $this->_params['base'] . "'.");
+		} catch (\Throwable $e) {
+			// the connection is not kept: if the base was not selected, phpredis could execute the next commands on the
+			// base 0 (the next command opens a new connection)
+			$this->_ndb = null;
+			throw new \Temma\Exceptions\Database('Redis database connection error: ' . $e->getMessage(), \Temma\Exceptions\Database::CONNECTION);
 		}
 	}
 	/** Disconnection. */
@@ -169,27 +198,28 @@ class Redis extends \Temma\Base\Datasource {
 	/**
 	 * Add an item at the beginning of a list.
 	 * @param	string	$list	Name of the list.
-	 * @param	mixed	$data	Data added to the queue.
-	 * @return	int	The size of the list.
+	 * @param	mixed	$data	Data added to the list (JSON-encoded).
+	 * @return	int	The size of the list (0 if the data source is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the data can't be JSON-encoded.
 	 */
 	public function lPush(string $list, mixed $data) : int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		$data = json_encode($data);
-		return ($this->_ndb->lPush($list, $data));
+		return ((int)$this->_ndbCall(fn(\Redis $ndb) => $ndb->lPush($list, self::_encode($data))));
 	}
 	/**
 	 * Add an item at the end of a list.
 	 * @param	string	$list	Name of the list.
-	 * @param	mixed	$data	Data added to the queue (JSON-encoded).
-	 * @return	int	The size of the list.
+	 * @param	mixed	$data	Data added to the list (JSON-encoded).
+	 * @return	int	The size of the list (0 if the data source is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the data can't be JSON-encoded.
 	 */
 	public function rPush(string $list, mixed $data) : int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		return ((int)$this->_ndb->rPush($list, json_encode($data)));
+		return ((int)$this->_ndbCall(fn(\Redis $ndb) => $ndb->rPush($list, self::_encode($data))));
 	}
 	/**
 	 * Remove and return the last item of a list.
@@ -200,7 +230,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return (null);
 		$this->connect();
-		$data = $this->_ndb->rPop($list);
+		$data = $this->_ndbCall(fn(\Redis $ndb) => $ndb->rPop($list));
 		if ($data === false)
 			return (null);
 		return (json_decode($data, true));
@@ -212,13 +242,13 @@ class Redis extends \Temma\Base\Datasource {
 	 *					from the end if negative, all occurrences if zero.
 	 * @param	mixed	$element	(optional) Element to remove (it is JSON-encoded, like the elements added with lPush()).
 	 * @return	int	The number of removed elements.
+	 * @throws	\Temma\Exceptions\Database	If the element can't be JSON-encoded.
 	 */
 	public function lRem(string $list, int $count, mixed $element=null) : int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		$element = json_encode($element);
-		$result = $this->_ndb->lRem($list, $element, $count);
+		$result = $this->_ndbCall(fn(\Redis $ndb) => $ndb->lRem($list, self::_encode($element), $count));
 		if ($result === false)
 			return (0);
 		return ($result);
@@ -227,13 +257,13 @@ class Redis extends \Temma\Base\Datasource {
 	 * Remove the last element of a list, return it and move it to the beginning of another list.
 	 * @param	string	$inputList	Name of the source list.
 	 * @param	string	$outputList	Name of the destination list.
-	 * @return	mixed	The moved element.
+	 * @return	mixed	The moved element, or null if the source list is empty (or if the data source is disabled).
 	 */
 	public function rPopLPush(string $inputList, string $outputList) : mixed {
 		if (!$this->_enabled)
 			return (null);
 		$this->connect();
-		$result = $this->_ndb->rPopLPush($inputList, $outputList);
+		$result = $this->_ndbCall(fn(\Redis $ndb) => $ndb->rPopLPush($inputList, $outputList));
 		if ($result === false)
 			return (null);
 		return (json_decode($result, true));
@@ -247,7 +277,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		$result = $this->_ndb->lLen($list);
+		$result = $this->_ndbCall(fn(\Redis $ndb) => $ndb->lLen($list));
 		return (($result === false) ? 0 : $result);
 	}
 	/**
@@ -261,7 +291,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return ([]);
 		$this->connect();
-		$result = $this->_ndb->lRange($list, $start, $stop);
+		$result = $this->_ndbCall(fn(\Redis $ndb) => $ndb->lRange($list, $start, $stop));
 		if (!is_array($result))
 			return ([]);
 		return (array_map(fn($data) => json_decode($data, true), $result));
@@ -271,13 +301,14 @@ class Redis extends \Temma\Base\Datasource {
 	 * @param	string		$set	Name of the sorted set.
 	 * @param	int|float	$score	Score of the element (elements are sorted by score).
 	 * @param	mixed		$data	Element (JSON-encoded).
-	 * @return	int	1 if the element was added, 0 if it was already in the set.
+	 * @return	int	1 if the element was added, 0 if it was already in the set (or if the data source is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the element can't be JSON-encoded.
 	 */
 	public function zAdd(string $set, int|float $score, mixed $data) : int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		return ((int)$this->_ndb->zAdd($set, $score, json_encode($data)));
+		return ((int)$this->_ndbCall(fn(\Redis $ndb) => $ndb->zAdd($set, $score, self::_encode($data))));
 	}
 	/**
 	 * Return the elements of a sorted set whose score is between two values, without removing them.
@@ -294,7 +325,7 @@ class Redis extends \Temma\Base\Datasource {
 			return ([]);
 		$this->connect();
 		$options = $count ? ['limit' => [$offset, $count]] : [];
-		$result = $this->_ndb->zRangeByScore($set, (string)$min, (string)$max, $options);
+		$result = $this->_ndbCall(fn(\Redis $ndb) => $ndb->zRangeByScore($set, (string)$min, (string)$max, $options));
 		if (!is_array($result))
 			return ([]);
 		return (array_map(fn($data) => json_decode($data, true), $result));
@@ -303,13 +334,14 @@ class Redis extends \Temma\Base\Datasource {
 	 * Remove an element from a sorted set.
 	 * @param	string	$set	Name of the sorted set.
 	 * @param	mixed	$data	Element to remove (it is JSON-encoded, like the elements added with zAdd()).
-	 * @return	int	1 if the element was removed, 0 if it was not in the set.
+	 * @return	int	1 if the element was removed, 0 if it was not in the set (or if the data source is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the element can't be JSON-encoded.
 	 */
 	public function zRem(string $set, mixed $data) : int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		return ((int)$this->_ndb->zRem($set, json_encode($data)));
+		return ((int)$this->_ndbCall(fn(\Redis $ndb) => $ndb->zRem($set, self::_encode($data))));
 	}
 	/**
 	 * Return the number of elements of a sorted set.
@@ -320,20 +352,21 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		return ((int)$this->_ndb->zCard($set));
+		return ((int)$this->_ndbCall(fn(\Redis $ndb) => $ndb->zCard($set)));
 	}
 	/**
 	 * Set the value of a field of a hash.
 	 * @param	string	$hash	Name of the hash.
 	 * @param	string	$field	Name of the field.
 	 * @param	mixed	$data	Value (JSON-encoded).
-	 * @return	int	1 if the field was created, 0 if it was updated.
+	 * @return	int	1 if the field was created, 0 if it was updated (or if the data source is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the value can't be JSON-encoded.
 	 */
 	public function hSet(string $hash, string $field, mixed $data) : int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		return ((int)$this->_ndb->hSet($hash, $field, json_encode($data)));
+		return ((int)$this->_ndbCall(fn(\Redis $ndb) => $ndb->hSet($hash, $field, self::_encode($data))));
 	}
 	/**
 	 * Set the value of a field of a hash, only if the field doesn't exist yet (atomic operation).
@@ -341,12 +374,13 @@ class Redis extends \Temma\Base\Datasource {
 	 * @param	string	$field	Name of the field.
 	 * @param	mixed	$data	Value (JSON-encoded).
 	 * @return	bool	True if the field was created, false if it already existed (or if the data source is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the value can't be JSON-encoded.
 	 */
 	public function hSetNx(string $hash, string $field, mixed $data) : bool {
 		if (!$this->_enabled)
 			return (false);
 		$this->connect();
-		return ((bool)$this->_ndb->hSetNx($hash, $field, json_encode($data)));
+		return ((bool)$this->_ndbCall(fn(\Redis $ndb) => $ndb->hSetNx($hash, $field, self::_encode($data))));
 	}
 	/**
 	 * Return the value of a field of a hash.
@@ -358,7 +392,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return (null);
 		$this->connect();
-		$result = $this->_ndb->hGet($hash, $field);
+		$result = $this->_ndbCall(fn(\Redis $ndb) => $ndb->hGet($hash, $field));
 		if (!is_string($result))
 			return (null);
 		return (json_decode($result, true));
@@ -372,22 +406,57 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return ([]);
 		$this->connect();
-		$result = $this->_ndb->hGetAll($hash);
+		$result = $this->_ndbCall(fn(\Redis $ndb) => $ndb->hGetAll($hash));
 		if (!is_array($result))
 			return ([]);
+		return (array_map(fn($data) => json_decode($data, true), $result));
+	}
+	/**
+	 * Return the fields of a hash by batches, to iterate on a large hash without loading it entirely.
+	 * The hash may be modified during the iteration: the fields added or removed in the meantime may be returned or
+	 * not, and a field may be returned several times.
+	 * <code>
+	 * $cursor = null;
+	 * do {
+	 *     $fields = $ndb->hScan('users', $cursor, 500);
+	 *     foreach ($fields as $field => $value) {
+	 *         // ...
+	 *     }
+	 * } while ($cursor);
+	 * </code>
+	 * @param	string	$hash	Name of the hash.
+	 * @param	?int	&$cursor	Iteration cursor: null for the first call, then the value set by the previous call.
+	 *				It is set to 0 when the iteration is finished.
+	 * @param	int	$count	(optional) Approximate number of fields returned by each call (100 by default).
+	 * @return	array	Associative array (field names => JSON-decoded values), which may be empty even if the
+	 *			iteration is not finished.
+	 */
+	public function hScan(string $hash, ?int &$cursor, int $count=100) : array {
+		if (!$this->_enabled || ($cursor === 0)) {
+			$cursor = 0;
+			return ([]);
+		}
+		$this->connect();
+		$result = $this->_ndbCall(function(\Redis $ndb) use ($hash, &$cursor, $count) {
+			return ($ndb->hScan($hash, $cursor, '', $count));
+		});
+		if (!is_array($result)) {
+			$cursor = 0;
+			return ([]);
+		}
 		return (array_map(fn($data) => json_decode($data, true), $result));
 	}
 	/**
 	 * Remove a field of a hash.
 	 * @param	string	$hash	Name of the hash.
 	 * @param	string	$field	Name of the field.
-	 * @return	int	1 if the field was removed, 0 if it didn't exist.
+	 * @return	int	1 if the field was removed, 0 if it didn't exist (or if the data source is disabled).
 	 */
 	public function hDel(string $hash, string $field) : int {
 		if (!$this->_enabled)
 			return (0);
 		$this->connect();
-		return ((int)$this->_ndb->hDel($hash, $field));
+		return ((int)$this->_ndbCall(fn(\Redis $ndb) => $ndb->hDel($hash, $field)));
 	}
 
 	/* ********** ARRAY-LIKE REQUESTS ********* */
@@ -401,11 +470,13 @@ class Redis extends \Temma\Base\Datasource {
 			return (0);
 		$this->connect();
 		if ($pattern === null)
-			return ($this->_ndb->dbSize());
+			return ($this->_ndbCall(fn(\Redis $ndb) => $ndb->dbSize()));
 		$count = 0;
 		$it = null;
 		do {
-			$keys = $this->_ndb->scan($it, $pattern);
+			$keys = $this->_ndbCall(function(\Redis $ndb) use (&$it, $pattern) {
+				return ($ndb->scan($it, $pattern));
+			});
 			if (is_array($keys))
 				$count += count($keys);
 		} while ($it > 0);
@@ -422,7 +493,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return (false);
 		$this->connect();
-		return ($this->_ndb->exists($key) ? true : false);
+		return ($this->_ndbCall(fn(\Redis $ndb) => $ndb->exists($key)) ? true : false);
 	}
 	/**
 	 * Remove a key-value pair.
@@ -432,7 +503,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return;
 		$this->connect();
-		$this->_ndb->del($key);
+		$this->_ndbCall(fn(\Redis $ndb) => $ndb->del($key));
 	}
 	/**
 	 * Multiple remove.
@@ -442,7 +513,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled || !$keys)
 			return;
 		$this->connect();
-		$this->_ndb->del($keys);
+		$this->_ndbCall(fn(\Redis $ndb) => $ndb->del($keys));
 	}
 	/**
 	 * Remove keys from a pattern.
@@ -455,7 +526,9 @@ class Redis extends \Temma\Base\Datasource {
 		// SCAN may return an empty batch before the end of the iteration
 		$it = null;
 		do {
-			$keys = $this->_ndb->scan($it, $pattern);
+			$keys = $this->_ndbCall(function(\Redis $ndb) use (&$it, $pattern) {
+				return ($ndb->scan($it, $pattern));
+			});
 			if ($keys)
 				$this->mRemove($keys);
 		} while ($it > 0);
@@ -467,7 +540,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return;
 		$this->connect();
-		$this->_ndb->flushDb();
+		$this->_ndbCall(fn(\Redis $ndb) => $ndb->flushDb());
 	}
 
 	/* ********** RAW REQUESTS ********** */
@@ -494,7 +567,9 @@ class Redis extends \Temma\Base\Datasource {
 		$it = null;
 		if ($sort === false) {
 			do {
-				$keys = $this->_ndb->scan($it, $pattern);
+				$keys = $this->_ndbCall(function(\Redis $ndb) use (&$it, $pattern) {
+					return ($ndb->scan($it, $pattern));
+				});
 				if (is_array($keys)) {
 					foreach ($keys as $key)
 						$result[] = $key;
@@ -506,7 +581,9 @@ class Redis extends \Temma\Base\Datasource {
 			$skipped = 0;
 			$collected = 0;
 			do {
-				$keys = $this->_ndb->scan($it, $pattern);
+				$keys = $this->_ndbCall(function(\Redis $ndb) use (&$it, $pattern) {
+					return ($ndb->scan($it, $pattern));
+				});
 				if (!is_array($keys))
 					continue;
 				foreach ($keys as $key) {
@@ -540,7 +617,7 @@ class Redis extends \Temma\Base\Datasource {
 		// fetch the data (a disabled data source behaves like an empty one)
 		if ($this->_enabled) {
 			$this->connect();
-			$value = $this->_ndb->get($key);
+			$value = $this->_ndbCall(fn(\Redis $ndb) => $ndb->get($key));
 			if ($value !== false)
 				return ($value);
 		}
@@ -562,7 +639,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled || !$keys)
 			return (array_fill_keys($keys, null));
 		$this->connect();
-		$values = $this->_ndb->mget($keys);
+		$values = $this->_ndbCall(fn(\Redis $ndb) => $ndb->mget($keys));
 		$result = array_combine($keys, $values);
 		array_walk($result, function(&$value, $key) {
 			if ($value === false)
@@ -592,9 +669,9 @@ class Redis extends \Temma\Base\Datasource {
 		// manage options
 		$timeout = (int)$timeout;
 		if ($timeout > 0)
-			$this->_ndb->setex($key, $timeout, $value);
+			$this->_ndbCall(fn(\Redis $ndb) => $ndb->setex($key, $timeout, $value));
 		else
-			$this->_ndb->set($key, $value);
+			$this->_ndbCall(fn(\Redis $ndb) => $ndb->set($key, $value));
 		return (true);
 	}
 	/**
@@ -621,13 +698,13 @@ class Redis extends \Temma\Base\Datasource {
 				unset($data[$key]);
 			}
 		}
-		if (!$data || !$this->_ndb->mset($data))
+		if (!$data || !$this->_ndbCall(fn(\Redis $ndb) => $ndb->mset($data)))
 			return (0);
 		// manage timeouts
 		$timeout = (int)$timeout;
 		if ($timeout > 0) {
 			foreach ($data as $key => $value)
-				$this->_ndb->expire($key, $timeout);
+				$this->_ndbCall(fn(\Redis $ndb) => $ndb->expire($key, $timeout));
 		}
 		return (count($data));
 	}
@@ -656,7 +733,9 @@ class Redis extends \Temma\Base\Datasource {
 		$it = null;
 		if ($sort === false) {
 			do {
-				$keys = $this->_ndb->scan($it, $pattern);
+				$keys = $this->_ndbCall(function(\Redis $ndb) use (&$it, $pattern) {
+					return ($ndb->scan($it, $pattern));
+				});
 				if (is_array($keys)) {
 					foreach ($keys as $key)
 						$result[] = $key;
@@ -668,7 +747,9 @@ class Redis extends \Temma\Base\Datasource {
 			$skipped = 0;
 			$collected = 0;
 			do {
-				$keys = $this->_ndb->scan($it, $pattern);
+				$keys = $this->_ndbCall(function(\Redis $ndb) use (&$it, $pattern) {
+					return ($ndb->scan($it, $pattern));
+				});
 				if (!is_array($keys))
 					continue;
 				foreach ($keys as $key) {
@@ -708,7 +789,7 @@ class Redis extends \Temma\Base\Datasource {
 		// fetch the data (a disabled data source behaves like an empty one)
 		if ($this->_enabled) {
 			$this->connect();
-			$value = $this->_ndb->get($key);
+			$value = $this->_ndbCall(fn(\Redis $ndb) => $ndb->get($key));
 			if ($value !== false)
 				return (json_decode($value, true));
 		}
@@ -729,7 +810,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$this->_enabled || !$keys)
 			return (array_fill_keys($keys, null));
 		$this->connect();
-		$values = $this->_ndb->mget($keys);
+		$values = $this->_ndbCall(fn(\Redis $ndb) => $ndb->mget($keys));
 		$result = array_combine($keys, $values);
 		array_walk($result, function(&$value, $key) {
 			if ($value === false)
@@ -759,11 +840,11 @@ class Redis extends \Temma\Base\Datasource {
 		// manage options
 		$timeout = (int)$timeout;
 		// set value
-		$value = json_encode($value);
+		$value = self::_jsonEncode($value);
 		if ($timeout > 0)
-			$this->_ndb->setex($key, $timeout, $value);
+			$this->_ndbCall(fn(\Redis $ndb) => $ndb->setex($key, $timeout, $value));
 		else
-			$this->_ndb->set($key, $value);
+			$this->_ndbCall(fn(\Redis $ndb) => $ndb->set($key, $value));
 		return (true);
 	}
 	/**
@@ -782,16 +863,50 @@ class Redis extends \Temma\Base\Datasource {
 		$this->mRemove($removed);
 		$data = array_diff_key($data, array_flip($removed));
 		// values which can't be JSON-encoded are skipped
-		$data = array_filter(array_map('json_encode', $data), fn($value) => ($value !== false));
-		if (!$data || !$this->_ndb->mset($data))
+		$data = array_filter(array_map(self::_jsonEncode(...), $data), fn($value) => ($value !== false));
+		if (!$data || !$this->_ndbCall(fn(\Redis $ndb) => $ndb->mset($data)))
 			return (0);
 		// manage timeouts
 		$timeout = (int)$timeout;
 		if ($timeout > 0) {
 			foreach ($data as $key => $value)
-				$this->_ndb->expire($key, $timeout);
+				$this->_ndbCall(fn(\Redis $ndb) => $ndb->expire($key, $timeout));
 		}
 		return (count($data));
+	}
+
+	/* ********** PROTECTED METHODS ********** */
+	/**
+	 * Execute a command on the Redis server.
+	 * If phpredis throws an exception (connection lost, read error...), the connection is closed before the exception
+	 * is thrown again: phpredis would open a new connection by itself at the next command, without selecting the base
+	 * again (the commands would be executed on the base 0); the next command opens a new connection, which selects the
+	 * base.
+	 * @param	callable	$call	Function which receives the \Redis object, and executes the command.
+	 * @return	mixed	The value returned by the function.
+	 * @throws	\RedisException	If the command failed.
+	 */
+	protected function _ndbCall(callable $call) : mixed {
+		try {
+			return ($call($this->_ndb));
+		} catch (\RedisException $e) {
+			$this->disconnect();
+			throw $e;
+		}
+	}
+
+	/* ********** PRIVATE STATIC METHODS ********** */
+	/**
+	 * JSON-encode a value.
+	 * @param	mixed	$data	The value.
+	 * @return	string	The JSON string.
+	 * @throws	\Temma\Exceptions\Database	If the value can't be JSON-encoded (invalid UTF-8 characters...).
+	 */
+	static private function _encode(mixed $data) : string {
+		$json = self::_jsonEncode($data);
+		if ($json === false)
+			throw new \Temma\Exceptions\Database('Unable to JSON-encode the data: ' . json_last_error_msg(), \Temma\Exceptions\Database::QUERY);
+		return ($json);
 	}
 }
 

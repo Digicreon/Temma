@@ -6,6 +6,7 @@
  * (on the local interface, with random ports):
  * - invalid DSNs throw a Database exception;
  * - set() and get() send and receive "falsy" values; set() ignores null values;
+ * - set() and mSet() don't escape the UTF-8 characters;
  * - get() throws a Database exception when the message is not valid JSON;
  * - mWrite() and mSet() accept an empty list;
  * - mSet() sends the data as the parts of a multipart message, and ignores null values;
@@ -88,6 +89,10 @@ check('set() and get() send and receive falsy values', function() use ($push, $p
 	}
 	return (true);
 });
+check("set() doesn't escape the UTF-8 characters", function() use ($push, $pull) {
+	$push->set('', ['text' => 'été 😀']);
+	return ($pull->read('') === '{"text":"été 😀"}');
+});
 check('set() ignores null values', function() use ($push, $pull) {
 	$result = $push->set('', null);
 	$push->set('', 'next');
@@ -106,6 +111,10 @@ check('mWrite() and mSet() accept an empty list', fn() => (($push->mWrite([]) ==
 check('mSet() sends the data as the parts of a multipart message', function() use ($push, $pull) {
 	$sent = $push->mSet([1, 'two', ['three']]);
 	return ($sent === 3 && ($pull->get('') === 1) && ($pull->get('') === 'two') && ($pull->get('') === ['three']));
+});
+check("mSet() doesn't escape the UTF-8 characters either", function() use ($push, $pull) {
+	$push->mSet([['text' => 'été 😀']]);
+	return ($pull->read('') === '{"text":"été 😀"}');
 });
 check('mSet() ignores null values', function() use ($push, $pull) {
 	$sent = $push->mSet([null, 'one', null]);
@@ -166,3 +175,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

@@ -6,9 +6,21 @@
  * - default table name derived from the controller class name (not from the URL anymore);
  * - support of the 'source' parameter of _loadDao();
  * - cache of the DAO created by _loadDao() (no warning when there is no 'cache' data source);
- * - SQL identifiers escaping (database, table, fields) in Dao and Criteria;
+ * - SQL identifiers escaping (database, table, fields) in Dao and Criteria, and quoted table name;
  * - SQL generation adapted to the database engine (MySQL, PostgreSQL, SQLite);
- * - SQL DSN parsing (including SQLite DSNs, which contain a file path).
+ * - SQL DSN parsing (including SQLite DSNs, which contain a file path);
+ * - Sql::transaction(): commit, rollback on an exception (not propagated), rollback on a PHP error (propagated);
+ * - a non-buffered request which can't be executed because the connection failed is not kept for later; the buffered
+ *   requests stay in the list if the connection can't be opened; a failed buffered request is not executed again, the
+ *   following ones are executed at the next call (but removed if the failure happens during a transaction);
+ *   startTransaction() and commit() execute the buffered requests first, rollback() removes them (if a transaction is
+ *   in progress), clearBufferedRequests() removes them;
+ * - loss of the connection to a MySQL server (if its DSN is given in the TEMMA_TEST_MYSQL environment variable):
+ *   new connection and request executed again, except inside a transaction;
+ * - safe mode of Dao::create() with null values, with a list of fields which are not in the data, and with renamed
+ *   fields (SQLite, and MySQL if its DSN is given);
+ * - prepared statements (queryOne() with and without field name, exec(), queryAll() with key and value fields); the
+ *   buffered requests waiting for execution are executed before the prepared query (also in a transaction).
  * Uses a fake SQL data source which records the generated queries instead of executing them.
  */
 
@@ -103,6 +115,94 @@ function check(string $label, bool $ok) : void {
 	      "$label\n");
 }
 
+/**
+ * Check the safe mode of Dao::create() with null values and with a list of fields which are not in the data, on a table
+ * with the fields id, name and email.
+ * @param	\Temma\Dao\Dao	$dao	The DAO.
+ * @return	array	List of booleans (one per case).
+ */
+function safeCreateNullChecks(\Temma\Dao\Dao $dao) : array {
+	$id = $dao->create(['name' => 'Carol', 'email' => 'carol@x.com']);
+	$results = [];
+	// list of fields: a null value sets the field to NULL
+	$dao->create(['id' => $id, 'name' => 'Caroline', 'email' => null], ['name', 'email']);
+	$line = $dao->get($id);
+	$results[] = ($line['name'] === 'Caroline') && ($line['email'] === null);
+	// name of a field: a null value sets the field to NULL
+	$dao->update($id, ['email' => 'carol@x.com']);
+	$dao->create(['id' => $id, 'name' => 'Ignored', 'email' => null], 'email');
+	$line = $dao->get($id);
+	$results[] = ($line['name'] === 'Caroline') && ($line['email'] === null);
+	// list of fields which are not in the data, and empty list: no error, the record is left unchanged (the returned
+	// value is not checked: MySQL gives 0 when the record is not modified)
+	try {
+		$dao->create(['id' => $id, 'name' => 'Ignored'], ['email']);
+		$dao->create(['id' => $id, 'name' => 'Ignored'], []);
+		$results[] = ($dao->get($id)['name'] === 'Caroline');
+	} catch (\Throwable $e) {
+		$results[] = false;
+	}
+	// new record created with a list of fields which are not in the data
+	$newId = null;
+	try {
+		$newId = $dao->create(['name' => 'Dave'], ['email']);
+		$results[] = ($newId > $id) && ($dao->get($newId)['name'] === 'Dave');
+	} catch (\Throwable $e) {
+		$results[] = false;
+	}
+	// the created records are removed
+	$dao->remove($id);
+	if ($newId)
+		$dao->remove($newId);
+	return ($results);
+}
+/**
+ * Check the safe mode of Dao::create() with renamed fields (name and list of fields given with their aliases, name of
+ * a field without alias), on a table with the fields id, name and email.
+ * @param	\Temma\Datasources\Sql	$db	The database connection.
+ * @param	string			$table	The table name.
+ * @return	array	List of booleans (one per case).
+ */
+function safeCreateAliasChecks(\Temma\Datasources\Sql $db, string $table) : array {
+	$dao = new \Temma\Dao\Dao($db, null, $table, 'id', null, ['id', 'name' => 'userName', 'email' => 'userEmail']);
+	$id = $dao->create(['userName' => 'Erin', 'userEmail' => 'erin@x.com']);
+	$results = [];
+	// name of a field given with its alias, the field is in the data
+	try {
+		$dao->create(['id' => $id, 'userName' => 'Ignored', 'userEmail' => 'erin@y.com'], 'userEmail');
+		$line = $dao->get($id);
+		$results[] = ($line['userName'] === 'Erin') && ($line['userEmail'] === 'erin@y.com');
+	} catch (\Throwable $e) {
+		$results[] = false;
+	}
+	// name of a field given with its alias, the field is not in the data: the record is left unchanged
+	try {
+		$dao->create(['id' => $id, 'userName' => 'Ignored'], 'userEmail');
+		$line = $dao->get($id);
+		$results[] = ($line['userName'] === 'Erin') && ($line['userEmail'] === 'erin@y.com');
+	} catch (\Throwable $e) {
+		$results[] = false;
+	}
+	// list of fields given with their aliases
+	try {
+		$dao->create(['id' => $id, 'userName' => 'Erina', 'userEmail' => null], ['userName', 'userEmail']);
+		$line = $dao->get($id);
+		$results[] = ($line['userName'] === 'Erina') && ($line['userEmail'] === null);
+	} catch (\Throwable $e) {
+		$results[] = false;
+	}
+	// name of a field without alias (declared in the list of fields with an integer key): the record is left unchanged
+	try {
+		$dao->create(['id' => $id, 'userName' => 'Ignored'], 'id');
+		$results[] = ($dao->get($id)['userName'] === 'Erina');
+	} catch (\Throwable $e) {
+		$results[] = false;
+	}
+	// the created record is removed
+	$dao->remove($id);
+	return ($results);
+}
+
 /* ********** DEFAULT TABLE NAME ********** */
 print(TµAnsi::bold("Default table name\n"));
 $db = new FakeSql();
@@ -181,6 +281,10 @@ $dao->count();
 check('count: backquoted table', str_contains($db->lastQuery(), 'FROM `user`'));
 $evil->count();
 check('count: escaped database and table', str_contains($db->lastQuery(), 'FROM `ba``se`.`us``er`'));
+// quoted table name
+check('getQuotedTableName(): quoted table name, prefixed with the quoted database name',
+      ($dao->getQuotedTableName() === '`user`') && ($evil->getQuotedTableName() === '`ba``se`.`us``er`') &&
+      ((new \Temma\Dao\Dao($db, null, 'myTable', 'id', 'myBase'))->getQuotedTableName() === '`myBase`.`myTable`'));
 // injection through the table name neutralized
 $inject = new \Temma\Dao\Dao($db, null, 'user` WHERE 1 -- ');
 $inject->count();
@@ -396,6 +500,9 @@ else {
 	// safe-mode create keeping the former value of a field
 	$dao->create(['id' => $id1, 'name' => 'Ignored'], 'email');
 	check('safe create() keeps the former value of an absent field', $dao->get($id1)['email'] === 'alice@x.com');
+	check('safe create(): a null value sets the field to NULL (list or name of a field), a list without given field leaves the record unchanged',
+	      safeCreateNullChecks($dao) === [true, true, true, true]);
+	check('safe create() with renamed fields (name or list of fields)', safeCreateAliasChecks($sqlite, 'user') === [true, true, true, true]);
 	// remove
 	check('remove() returns the number of deleted records', $dao->remove($id2) === 1);
 	check('remove() really deleted the record', $dao->count() === 1);
@@ -420,8 +527,303 @@ else {
 	} catch (\Throwable $e) {
 		check('a failed write doesn\'t poison the next read', false);
 	}
+	// transaction(): committed, rolled back without propagation on an exception, rolled back and propagated on a PHP error
+	$db = $sqlite;
+	$db->transaction(function($db) {
+		$db->exec("INSERT INTO user (id, name) VALUES (20, 'Twenty')");
+	});
+	check('transaction() commits when the function ends normally', ($dao->count() === 3) && !$db->inTransaction());
+	$db->transaction(function($db) {
+		$db->exec("INSERT INTO user (id, name) VALUES (21, 'TwentyOne')");
+		throw new \Exception('Failure');
+	});
+	check('transaction() rolls back on an exception, without propagating it', ($dao->count() === 3) && !$db->inTransaction());
+	try {
+		$db->transaction(function($db) {
+			$db->exec("INSERT INTO user (id, name) VALUES (22, 'TwentyTwo')");
+			strlen([]);
+		});
+		$propagated = false;
+	} catch (\TypeError $e) {
+		$propagated = true;
+	}
+	check('transaction() rolls back on a PHP error, and propagates it', $propagated && ($dao->count() === 3) && !$db->inTransaction());
+	// connection lost inside the function (the transaction is lost): no exception from the rollback
+	try {
+		$db->transaction(function($db) {
+			$db->disconnect();
+			throw new \Exception('Connection lost');
+		});
+		$lostOk = !$db->inTransaction() && ($dao->count() === 3);
+	} catch (\Throwable $e) {
+		$lostOk = false;
+	}
+	check('transaction() whose connection was lost in the function: no exception, the next request works', $lostOk);
 }
+
+/* ********** MYSQL SAFE-MODE CREATE AND CONNECTION LOSS ********** */
+// MySQL database given in the TEMMA_TEST_MYSQL environment variable (e.g. "mysql://user:password@localhost/test_db")
+if (!getenv('TEMMA_TEST_MYSQL')) {
+	print(TµAnsi::bold("MySQL safe-mode create and connection loss (skipped: no TEMMA_TEST_MYSQL environment variable)\n"));
+} else {
+	print(TµAnsi::bold("MySQL safe-mode create and connection loss\n"));
+	$mysql = \Temma\Datasources\Sql::factory(getenv('TEMMA_TEST_MYSQL'));
+	// safe mode of create() (ON DUPLICATE KEY UPDATE)
+	$mysql->exec('DROP TABLE IF EXISTS temma_test_upsert');
+	$mysql->exec('CREATE TABLE temma_test_upsert (id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, name VARCHAR(50), email VARCHAR(50))');
+	try {
+		check('MySQL safe create(): a null value sets the field to NULL (list or name of a field), a list without given field leaves the record unchanged',
+		      safeCreateNullChecks(new \Temma\Dao\Dao($mysql, null, 'temma_test_upsert')) === [true, true, true, true]);
+		check('MySQL safe create() with renamed fields (name or list of fields)', safeCreateAliasChecks($mysql, 'temma_test_upsert') === [true, true, true, true]);
+	} finally {
+		$mysql->exec('DROP TABLE temma_test_upsert');
+	}
+	$killer = \Temma\Datasources\Sql::factory(getenv('TEMMA_TEST_MYSQL'));
+	// closes the connection of the data source (as the server does after its "wait_timeout")
+	$killConnection = function() use ($mysql, $killer) : int {
+		$id = (int)$mysql->queryOne('SELECT CONNECTION_ID() AS id', 'id');
+		$killer->exec("KILL $id");
+		usleep(100000);
+		return ($id);
+	};
+	$oldId = $killConnection();
+	try {
+		$newId = (int)$mysql->queryOne('SELECT CONNECTION_ID() AS id', 'id');
+		check('queryOne() after a connection loss: new connection, the request is executed', ($newId > 0) && ($newId !== $oldId));
+	} catch (\Throwable $e) {
+		check('queryOne() after a connection loss: new connection, the request is executed', false);
+	}
+	$killConnection();
+	try {
+		check('queryAll() and exec() with parameters after a connection loss', ($mysql->queryAll('SELECT 1 AS a', null, 'a') === [1]) &&
+		      ($killConnection() > 0) && ($mysql->exec('DO ?', false, [1]) === 0));
+	} catch (\Throwable $e) {
+		check('queryAll() and exec() with parameters after a connection loss', false);
+	}
+	$killConnection();
+	try {
+		$mysql->exec('DO 1');
+		$mysql->startTransaction();
+		$mysql->rollback();
+		check('exec() and startTransaction() after a connection loss', true);
+	} catch (\Throwable $e) {
+		check('exec() and startTransaction() after a connection loss', false);
+	}
+	// inside a transaction: the request is not executed again, the next requests fail until rollback()
+	$mysql->startTransaction();
+	$killConnection();
+	try {
+		$mysql->exec('DO 1');
+		$lost = false;
+	} catch (\PDOException $e) {
+		$lost = true;
+	}
+	try {
+		$mysql->queryOne('SELECT 1 AS a', 'a');
+		$nextFailed = false;
+	} catch (\PDOException $e) {
+		$nextFailed = true;
+	}
+	try {
+		$mysql->rollback();
+		$next = (int)$mysql->queryOne('SELECT 1 AS a', 'a');
+	} catch (\Throwable $e) {
+		$next = 0;
+	}
+	check('connection loss inside a transaction: exception, the next requests fail until rollback(), then a new connection',
+	      $lost && $nextFailed && !$mysql->inTransaction() && ($next === 1));
+	// transaction() whose connection is lost inside the function: no exception
+	$mysql->exec('CREATE TEMPORARY TABLE IF NOT EXISTS lost_tx (id INT)');
+	try {
+		$mysql->transaction(function($db) use ($killConnection) {
+			$killConnection();
+			try {
+				$db->exec('INSERT INTO lost_tx VALUES (1)');
+			} catch (\PDOException $e) {
+			}
+			$db->exec('DO 2');
+		});
+		$txOk = true;
+	} catch (\Throwable $e) {
+		$txOk = false;
+	}
+	check('transaction() with a connection loss inside the function: no exception', $txOk && !$mysql->inTransaction());
+	// connection lost after the last request of the function: the commit fails, the transaction is rolled back, the
+	// exception is thrown, and the next requests work
+	try {
+		$mysql->transaction(function($db) use ($killConnection) {
+			$killConnection();
+		});
+		$commitThrown = false;
+	} catch (\PDOException $e) {
+		$commitThrown = true;
+	}
+	try {
+		$afterCommit = (int)$mysql->queryOne('SELECT 1 AS a', 'a');
+		$mysql->transaction(fn($db) => $db->exec('DO 3'));
+		$afterOk = ($afterCommit === 1) && !$mysql->inTransaction();
+	} catch (\Throwable $e) {
+		$afterOk = false;
+	}
+	check('transaction() whose commit fails (connection lost): exception, then the connection is usable again', $commitThrown && $afterOk);
+	// buffered request of a transaction lost with the connection: rollback() removes it (the connection identifier is
+	// read before, as any non-buffered request executes the buffered ones)
+	$mysql->startTransaction();
+	$id = (int)$mysql->queryOne('SELECT CONNECTION_ID() AS id', 'id');
+	$mysql->exec('DO 4', true);
+	$killer->exec("KILL $id");
+	usleep(100000);
+	$mysql->rollback();
+	$lostBuffer = (new \ReflectionProperty($mysql, '_bufferedRequests'))->getValue($mysql);
+	check('rollback() after a connection loss in a transaction: the buffered requests are removed',
+	      ($lostBuffer === []) && !$mysql->inTransaction());
+}
+
+/* ********** BUFFERED REQUESTS AND CONNECTION FAILURE ********** */
+print("\n" . TµAnsi::bold("Buffered requests and connection failure\n"));
+// (MySQL server unreachable: Unix socket which doesn't exist)
+$unreachable = \Temma\Datasources\Sql::factory('mysql://user:password@localhost/mydb#' . sys_get_temp_dir() . '/temma-no-mysql-' . getmypid() . '.sock');
+$bufferedRequests = new \ReflectionProperty($unreachable, '_bufferedRequests');
+try {
+	$unreachable->exec("INSERT INTO t (v) VALUES ('x')");
+	$connectionFailed = false;
+} catch (\Temma\Exceptions\Database $e) {
+	$connectionFailed = true;
+}
+check("non-buffered request with an unreachable server: an exception is thrown, the request is not kept for later",
+      $connectionFailed && ($bufferedRequests->getValue($unreachable) === []));
+$unreachable->exec("INSERT INTO t (v) VALUES ('y')", true);
+check("buffered request: kept without connection", $bufferedRequests->getValue($unreachable) === ["INSERT INTO t (v) VALUES ('y')"]);
+try {
+	$unreachable->execBufferedRequests();
+	$connectionFailed = false;
+} catch (\Temma\Exceptions\Database $e) {
+	$connectionFailed = true;
+}
+check("buffered requests with an unreachable server: an exception is thrown, the requests stay in the list",
+      $connectionFailed && ($bufferedRequests->getValue($unreachable) === ["INSERT INTO t (v) VALUES ('y')"]));
+// SQL error on a buffered request: it is not executed again, the following ones stay in the list
+$sqliteBuffer = \Temma\Datasources\Sql::factory('sqlite::memory:');
+$sqliteBuffer->exec('CREATE TABLE t (v INTEGER)');
+$sqliteBuffer->exec('INSERT INTO t (v) VALUES (1)', true);
+$sqliteBuffer->exec('INSERT INTO unknown_table (v) VALUES (2)', true);
+$sqliteBuffer->exec('INSERT INTO t (v) VALUES (3)', true);
+try {
+	$sqliteBuffer->exec('INSERT INTO t (v) VALUES (4)');
+	$sqlError = false;
+} catch (\Exception $e) {
+	$sqlError = true;
+}
+$remaining = $bufferedRequests->getValue($sqliteBuffer);
+$sqliteBuffer->exec('INSERT INTO t (v) VALUES (5)');
+$values = array_column($sqliteBuffer->queryAll('SELECT v FROM t ORDER BY v'), 'v');
+check("SQL error on a buffered request: the failed request and the current request are not kept, the following ones are executed later",
+      $sqlError && ($remaining === ['INSERT INTO t (v) VALUES (3)']) && (array_map('intval', $values) === [1, 3, 5]));
+// buffered requests and transactions
+$sqliteTx = \Temma\Datasources\Sql::factory('sqlite::memory:');
+$sqliteTx->exec('CREATE TABLE t (v INTEGER UNIQUE)');
+$sqliteTx->exec('INSERT INTO t (v) VALUES (1)');
+$sqliteTx->transaction(function($db) {
+	$db->exec('INSERT INTO t (v) VALUES (1)', true);
+	$db->exec('INSERT INTO t (v) VALUES (2)', true);
+	$db->exec('INSERT INTO t (v) VALUES (10)', true);
+	$db->exec('INSERT INTO t (v) VALUES (3)');
+});
+$sqliteTx->exec('INSERT INTO t (v) VALUES (4)');
+$values = array_map('intval', array_column($sqliteTx->queryAll('SELECT v FROM t ORDER BY v'), 'v'));
+check("buffered request failing during a transaction: the following ones are not executed outside of the transaction",
+      ($values === [1, 4]) && ($bufferedRequests->getValue($sqliteTx) === []));
+$sqliteTx->startTransaction();
+$sqliteTx->exec('INSERT INTO t (v) VALUES (5)', true);
+$sqliteTx->rollback();
+$sqliteTx->exec('INSERT INTO t (v) VALUES (6)');
+check("rollback(): the buffered requests of the transaction are removed",
+      !$sqliteTx->queryOne('SELECT v FROM t WHERE v = 5') && ($bufferedRequests->getValue($sqliteTx) === []));
+$sqliteTx->startTransaction();
+$sqliteTx->exec('INSERT INTO t (v) VALUES (7)', true);
+$sqliteTx->commit();
+check("commit(): the buffered requests are executed in the transaction",
+      ($bufferedRequests->getValue($sqliteTx) === []) && $sqliteTx->queryOne('SELECT v FROM t WHERE v = 7'));
+$sqliteTx->startTransaction();
+$sqliteTx->exec('INSERT INTO t (v) VALUES (1)', true);
+$sqliteTx->exec('INSERT INTO t (v) VALUES (9)', true);
+$sqliteTx->exec('INSERT INTO t (v) VALUES (10)', true);
+try {
+	$sqliteTx->commit();
+	$commitError = false;
+} catch (\Exception $e) {
+	$commitError = true;
+}
+check("buffered request failing during a transaction: the following buffered requests are removed",
+      $commitError && ($bufferedRequests->getValue($sqliteTx) === []));
+$sqliteTx->rollback();
+$sqliteTx->exec('INSERT INTO t (v) VALUES (8)', true);
+$sqliteTx->startTransaction();
+$sqliteTx->rollback();
+check("startTransaction(): the buffered requests added before are executed before the transaction",
+      (bool)$sqliteTx->queryOne('SELECT v FROM t WHERE v = 8'));
+$sqliteTx->exec('INSERT INTO t (v) VALUES (1)', true);
+$sqliteTx->exec('INSERT INTO t (v) VALUES (11)', true);
+try {
+	$sqliteTx->startTransaction();
+	$startError = false;
+} catch (\Exception $e) {
+	$startError = true;
+}
+try {
+	$sqliteTx->rollback();
+} catch (\Exception $e) {
+}
+check("startTransaction() failing on a buffered request: no transaction, rollback() keeps the following buffered requests",
+      $startError && !$sqliteTx->inTransaction() && ($bufferedRequests->getValue($sqliteTx) === ['INSERT INTO t (v) VALUES (11)']));
+// clearBufferedRequests(): the requests are removed without execution (the request kept by the previous test is
+// executed first)
+$sqliteTx->execBufferedRequests();
+$sqliteTx->exec('INSERT INTO t (v) VALUES (12)', true);
+$sqliteTx->exec('INSERT INTO t (v) VALUES (13)', true);
+$cleared = $sqliteTx->clearBufferedRequests();
+check("clearBufferedRequests(): the buffered requests are removed without execution",
+      ($cleared === 2) && ($bufferedRequests->getValue($sqliteTx) === []) && !$sqliteTx->queryOne('SELECT v FROM t WHERE v IN (12, 13)'));
+// request with parameters given as buffered request: it is executed at once (not kept in the list)
+$sqlite = \Temma\Datasources\Sql::factory('sqlite::memory:');
+$sqlite->exec('CREATE TABLE t (v INTEGER)');
+$sqlite->exec('INSERT INTO t (v) VALUES (?)', true, [1]);
+check("request with parameters given as buffered request: executed at once, with its parameters",
+      ($bufferedRequests->getValue($sqlite) === []) && (($sqlite->queryOne('SELECT v FROM t')['v'] ?? null) == 1));
+// prepared statements (the PHP warnings are counted)
+$warnings = 0;
+set_error_handler(function() use (&$warnings) {
+	$warnings++;
+	return (true);
+});
+$statement = $sqlite->prepare('SELECT v, v * 2 AS twice FROM t WHERE v = :v');
+check("prepared statement: queryOne() returns the line, or the value of a field (null if the line or the field doesn't exist)",
+      ($statement->queryOne([':v' => 1]) == ['v' => 1, 'twice' => 2]) && ($statement->queryOne([':v' => 1], 'twice') == 2) &&
+      ($statement->queryOne([':v' => 9]) === []) && ($statement->queryOne([':v' => 9], 'twice') === null) &&
+      ($statement->queryOne([':v' => 1], 'unknown') === null) && ($warnings === 0));
+restore_error_handler();
+$inserted = $sqlite->prepare('INSERT INTO t (v) VALUES (?)')->exec([2]);
+check("prepared statement: exec() returns the number of modified lines, queryAll() uses the key and value fields",
+      ($inserted === 1) && ($sqlite->prepare('SELECT v FROM t WHERE v > ? ORDER BY v')->queryAll([0], null, 'v') == [1, 2]) &&
+      ($sqlite->prepare('SELECT v, v * 2 AS twice FROM t WHERE v > ?')->queryAll([0], 'v', 'twice') == [1 => 2, 2 => 4]));
+// (buffered requests waiting for execution: executed before the prepared query, in the order of the calls)
+$sqlite->exec('INSERT INTO t (v) VALUES (3)', true);
+$countBefore = $sqlite->prepare('SELECT COUNT(*) AS nb FROM t WHERE v = ?')->queryOne([3], 'nb');
+$sqlite->exec('DELETE FROM t WHERE v = 3', true);
+$updated = $sqlite->prepare('UPDATE t SET v = 30 WHERE v = ?')->exec([3]);
+$sqlite->exec('INSERT INTO t (v) VALUES (4)', true);
+$all = $sqlite->prepare('SELECT v FROM t ORDER BY v')->queryAll(null, null, 'v');
+check("prepared statement: the buffered requests waiting for execution are executed first",
+      ($countBefore == 1) && ($updated === 0) && ($all == [1, 2, 4]) && ($bufferedRequests->getValue($sqlite) === []));
+// (in a transaction: the buffered request is executed in the transaction, and rolled back with it)
+$sqlite->startTransaction();
+$sqlite->exec('INSERT INTO t (v) VALUES (5)', true);
+$inTransaction = $sqlite->prepare('SELECT COUNT(*) AS nb FROM t WHERE v = ?')->queryOne([5], 'nb');
+$sqlite->rollback();
+$afterRollback = $sqlite->prepare('SELECT COUNT(*) AS nb FROM t WHERE v = ?')->queryOne([5], 'nb');
+check("prepared statement in a transaction: the buffered requests are executed in the transaction", ($inTransaction == 1) && ($afterRollback == 0));
 
 /* ********** RESULT ********** */
 print(TµAnsi::bold($failed ? "$failed test(s) failed out of $count\n" : "All tests passed ($count)\n"));
 exit($failed ? 1 : 0);
+
