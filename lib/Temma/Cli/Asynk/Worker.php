@@ -33,6 +33,7 @@ use \Temma\Exceptions\Framework as TµFrameworkException;
  * wait is processed before stopping; with SQS, copies of failed messages coming back together are all put aside first,
  * which may delay the stop). The signal interrupts the sleep() and usleep() calls of the current task, which continues
  * its processing.
+ * At each loop, the log messages buffered during the previous loop ("bufferingLoglevels" configuration) are removed.
  */
 class Worker extends \Temma\Web\Controller {
 	/** Constant: default delay between two loops (in seconds). */
@@ -86,6 +87,9 @@ class Worker extends \Temma\Web\Controller {
 		$this->_handleSignals();
 		// loop
 		while (!$this->_stop) {
+			// the log messages buffered during the previous loop are removed (they were not needed: no message was
+			// written), so they don't pile up in memory
+			TµLog::clearBuffer();
 			try {
 				// get next task
 				$task = $this->_asynkDao->getNextTask();

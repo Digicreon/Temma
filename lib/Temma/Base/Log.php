@@ -81,6 +81,23 @@ use \Temma\Exceptions\IO as TµIOException;
  * // this message will be written too
  * \Temma\Base\Log::log('testing', 'CRIT', "Critical message.");
  * </code>
+ *
+ * <b>Buffering</b>
+ *
+ * Messages under the threshold can be kept in memory instead of being dropped, if their criticity is greater than or
+ * equal to a buffering threshold. As soon as a message is written (its criticity reaches the threshold), the buffered
+ * messages are written first, in their order. The buffering thresholds are defined like the thresholds: a class
+ * without its own buffering threshold uses the default buffering threshold (if there is one). The buffered messages are
+ * kept until the end of the process; a long-running process can remove them with clearBuffer().
+ * <code>
+ * // NOTE messages (and more) are written, DEBUG messages (and more) are kept in memory
+ * \Temma\Base\Log::setThreshold('NOTE');
+ * \Temma\Base\Log::setBufferingThreshold('DEBUG');
+ * // this message is kept in memory
+ * \Temma\Base\Log::log('testing', 'INFO', "Information.");
+ * // this message is written, after the buffered one
+ * \Temma\Base\Log::log('testing', 'ERROR', "Error.");
+ * </code>
  */
 class Log {
 	/** Constant - debug message (lowest criticity level). */
@@ -200,7 +217,9 @@ class Log {
 			self::$_threshold[self::DEFAULT_CLASS] = $classOrThreshold;
 	}
 	/**
-	 * Define the criticity threshold for buffered messages.
+	 * Define the criticity threshold for buffered messages (messages under the threshold, kept in memory and written
+	 * before the next written message). A class without its own buffering threshold uses the default buffering
+	 * threshold, if there is one.
 	 * By default, messages are not buffered.
 	 * @param	null|string|array	$classOrThreshold	Name of the class for which the buffering threshold is defined (in the second parameter)
 	 *								or value of the default buffering threshold, or list of classes with their associated thresholds,
@@ -221,6 +240,15 @@ class Log {
 			else if (is_string($classOrThreshold))
 				self::$_bufferingThreshold[self::DEFAULT_CLASS] = $classOrThreshold;
 		}
+	}
+	/**
+	 * Remove the buffered messages, without writing them.
+	 * Useful in long-running processes (workers, daemons...), which buffer messages but rarely write any: call it at the
+	 * end of each processing (each loop of a worker, for example), so the buffer doesn't grow indefinitely and a written
+	 * message is only preceded by the messages of its own processing.
+	 */
+	static public function clearBuffer() : void {
+		self::$_messageBuffer = null;
 	}
 	/**
 	 * Write a log message.
@@ -250,8 +278,9 @@ class Log {
 		    (!isset(self::$_threshold[$class]) && (!isset(self::$_threshold[self::DEFAULT_CLASS]) || self::LEVELS[$priority] < self::LEVELS[self::$_threshold[self::DEFAULT_CLASS]]))) {
 			$writeLog = false;
 			// message critivity is too low
-			// check if the message must be buffered
-			if (isset(self::$_bufferingThreshold[$class]) && self::LEVELS[$priority] >= self::LEVELS[self::$_bufferingThreshold[$class]])
+			// check if the message must be buffered (buffering threshold of its class, or default buffering threshold)
+			$bufferingThreshold = self::$_bufferingThreshold[$class] ?? self::$_bufferingThreshold[self::DEFAULT_CLASS] ?? null;
+			if ($bufferingThreshold && (self::LEVELS[$priority] >= self::LEVELS[$bufferingThreshold]))
 				$bufferLog = true;
 		}
 		if (!$writeLog && !$bufferLog)

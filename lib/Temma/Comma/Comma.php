@@ -269,6 +269,21 @@ class Comma {
 		if (!$this->_usedLogLevels)
 			$this->_usedLogLevels = \Temma\Web\Config::LOG_LEVEL;
 		TµLog::setThreshold($this->_usedLogLevels);
+
+		/* *** Manage buffering log thresholds. *** */
+		$bufferingLogLevels = $this->_config->bufferingLogLevels;
+		if ($bufferingLogLevels) {
+			$usedBufferingLogLevels = TµLog::checkLogLevel($bufferingLogLevels);
+			if (!$usedBufferingLogLevels && is_array($bufferingLogLevels)) {
+				$usedBufferingLogLevels = [];
+				foreach ($bufferingLogLevels as $class => $level) {
+					if (($level = TµLog::checkLogLevel($level)))
+						$usedBufferingLogLevels[$class] = $level;
+				}
+			}
+			if ($usedBufferingLogLevels)
+				TµLog::setBufferingThreshold($usedBufferingLogLevels);
+		}
 	}
 	/** Extracts parameters from command-line options. */
 	private function _getParameters() : void {

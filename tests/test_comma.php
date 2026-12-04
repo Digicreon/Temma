@@ -420,6 +420,35 @@ check("'help Obj/action' accepted", $code === 0 && str_contains($out, 'add') && 
 [$out, $code] = comma('help Greet');
 check("'help' uses the \\Temma\\Cli fallback", $code === 0 && str_contains($out, 'hi'));
 
+/* ********** BUFFERING OF THE LOG MESSAGES ********** */
+print(TµAnsi::bold("Buffering of the log messages\n"));
+file_put_contents("$appPath/cli/LogBuffer.php", <<<'EOT'
+<?php
+class LogBuffer extends \Temma\Web\Controller {
+	public function run() {
+		\Temma\Base\Log::log('App/Test', 'INFO', 'buffered-context');
+		\Temma\Base\Log::log('App/Other', 'WARN', 'written-warning');
+	}
+}
+EOT);
+file_put_contents("$appPath/etc/temma-buffering.php", "<?php return ['application' => ['dataSources' => []], 'loglevels' => 'WARN', " .
+                                                      "'bufferingLoglevels' => 'INFO'];");
+file_put_contents("$appPath/etc/temma-nobuffering.php", "<?php return ['application' => ['dataSources' => []], 'loglevels' => 'WARN'];");
+// returns the error output of a command
+function commaStderr(string $args) : string {
+	global $appPath;
+	exec('cd ' . escapeshellarg($appPath) . " && php bin/comma $args 2>&1 >/dev/null", $output);
+	return (implode("\n", $output));
+}
+$stderr = commaStderr('conf=etc/temma-buffering.php LogBuffer/run');
+$infoPos = strpos($stderr, 'buffered-context');
+$warnPos = strpos($stderr, 'written-warning');
+check("'bufferingLoglevels' is applied by the command line: the buffered message is written before the next written message",
+      ($infoPos !== false) && ($warnPos !== false) && ($infoPos < $warnPos));
+$stderr = commaStderr('conf=etc/temma-nobuffering.php LogBuffer/run');
+check("without 'bufferingLoglevels', the messages under the threshold are not written",
+      !str_contains($stderr, 'buffered-context') && str_contains($stderr, 'written-warning'));
+
 /* ********** DEVELOPMENT SERVER ********** */
 print(TµAnsi::bold("Development server (Temma/serve)\n"));
 $port = 20000 + (getmypid() % 10000);
