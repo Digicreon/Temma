@@ -64,11 +64,15 @@ hides the messages of all the classes it doesn't contain: always add a `default`
 
 Also: `logFile` (`application` section) redefines or disables (`false`) the log file (a
 relative path is relative to the project root; a `php://` stream such as `php://stdout`
-or `php://stderr` can be used, e.g. in a container; they are lost with the xinetd
-script of Asynk, see the `temma-asynk` skill); `bufferingLoglevels` buffers
-low-level messages and flushes them only when an error occurs. In development, raising a
-class to `DEBUG` is the standard way to trace execution; in production, keep
-`WARN`/`ERROR`.
+or `php://stderr` can be used, e.g. in a container; they are lost with the xinetd script
+of Asynk, see the `temma-asynk` skill); `bufferingLoglevels` (same format as
+`loglevels`: a class which is not listed uses the default value) keeps the messages
+under the threshold in memory and writes them, in their order, before the next written
+message (e.g. `'loglevels' => 'WARN', 'bufferingLoglevels' => 'DEBUG'` gives the debug
+context of each warning or error, whatever the class). It also applies to command-line
+scripts; Asynk workers remove the buffered messages at each turn of their loop. In
+development, raising a class to `DEBUG` is the standard way to trace execution; in
+production, keep `WARN`/`ERROR`.
 
 ## Runtime control
 
@@ -76,7 +80,9 @@ Static methods, rarely needed (the framework initializes everything):
 `TµLog::disable()`/`enable()`, `logToStdOut(bool)`, `logToStdErr(bool)` (default for
 CLI), `setLogFile($path, $ignoreErrors=false)` (a log file which can't be written throws
 an exception, unless `$ignoreErrors` is true: the messages are then lost),
-`addCallback($fn)` (called for each message with request id, message, level, class).
+`clearBuffer()` (removes the buffered messages without writing them: call it at the end
+of each processing of a long-running process), `addCallback($fn)` (called for each
+message with request id, message, level, class).
 
 ## Log managers (Syslog, Datadog, custom)
 
