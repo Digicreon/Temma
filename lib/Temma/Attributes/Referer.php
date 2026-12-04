@@ -16,9 +16,9 @@ use \Temma\Exceptions\Application as TµApplicationException;
  * Attribute used to define access authorizations on a controller or an action, depending on the REFERER header.
  *
  * Examples:
- * - Authorize requests coming from the same site only, for all actions of the controller:
+ * - Authorize requests coming from the same domain only, for all actions of the controller:
  * use \Temma\Attributes\Referer as TµReferer;
- * #[TµReferer]
+ * #[TµReferer(true)]
  * class SomeController extends \Temma\Web\Controller {
  *     // ...
  * }
@@ -36,7 +36,7 @@ use \Temma\Exceptions\Application as TµApplicationException;
  * - Authorize requests coming from any domain ending with '.fubar.com' or '.foobar.com':
  * #[TµReferer(domainSuffix: ['.fubar.com', '.foobar.com'])]
  * - Authorize requests coming from any domain matching the specified regular expression:
- * #[TµReferer(domainRegex: '/^test\d?.fubar.(com|net)$/')]
+ * #[TµReferer(domainRegex: '/^test\d?\.fubar\.(com|net)$/')]
  * - Authorize requests coming from the domain stored in the 'okDomain' template variable:
  * #[TµReferer(domainVar: 'okDomain')]
  * - Authorize requests coming from the domain defined in the 'refererDomain' key of
@@ -53,14 +53,14 @@ use \Temma\Exceptions\Application as TµApplicationException;
  * #[TµReferer(https: 'same')]
  *
  * - Authorize requests coming from a '/fu/bar.html' page:
- * #[TµReferer(path: '/fu/bar/html')]
+ * #[TµReferer(path: '/fu/bar.html')]
  * - Authorize requests coming from a '/fu.html' or '/bar.html' page:
  * #[TµReferer(path: ['/fu.html', '/bar.html'])]
  * - Authorize requests coming from any page which path starts with '/fu/':
  * #[TµReferer(pathPrefix: '/fu/')]
  * - Authorize requests coming from any page which path starts with '/fu/' or '/bar/':
  * #[TµReferer(pathPrefix: ['/fu/', '/bar/'])]
- * - Autorize requests coming from any page which path ends with '/api.xml':
+ * - Authorize requests coming from any page which path ends with '/api.xml':
  * #[TµReferer(pathSuffix: '/api.xml')]
  * - Authorize requests coming from any page which path ends with '/api.xml' or '/api.json':
  * #[TµReferer(pathSuffix: ['/api.xml', '/api.json'])]
@@ -77,7 +77,7 @@ use \Temma\Exceptions\Application as TµApplicationException;
  * - Authorize requests coming from 'https://fu.com/bar' or 'https://bar.com/fu':
  * #[TµReferer(url: ['https://fu.com/bar', 'https://bar.com/fu'])]
  * - Authorize requests coming from an URL matching the given regular expression:
- * #[TµRequest(urlRegex: '/^.*$/')]
+ * #[TµReferer(urlRegex: '/^.*$/')]
  * - Authorize requests coming from the URL stored in the 'okURL' template variable:
  * #[TµReferer(urlVar: 'okURL')]
  * - Authorize requests coming from the URL stored in the 'refererUrl' key of the
@@ -147,23 +147,23 @@ class Referer extends \Temma\Web\Attribute {
 			// check referer
 			if (!($_SERVER['HTTP_REFERER'] ?? false) ||
 			    !($ref = parse_url($_SERVER['HTTP_REFERER']))) {
-				TµLog::log('Temma/Web', 'WARN', "No HTTP referer.");
+				TµLog::log('Temma/Web', 'NOTE', 'No HTTP referer.');
 				throw new TµApplicationException("No HTTP referer.", TµApplicationException::UNAUTHORIZED);
 			}
 			// check HTTPS
 			if ($this->https === true && $ref['scheme'] != 'https') {
-				TµLog::log('Temma/Web', 'WARN', "Not HTTPS scheme.");
-				throw new TµApplicationException("Hot HTTPS scheme.", TµApplicationException::UNAUTHORIZED);
+				TµLog::log('Temma/Web', 'NOTE', 'Not HTTPS scheme.');
+				throw new TµApplicationException('Not HTTPS scheme.', TµApplicationException::UNAUTHORIZED);
 			}
 			if ($this->https === false && $ref['scheme'] != 'http') {
-				TµLog::log('Temma/Web', 'WARN', "Not HTTP scheme.");
-				throw new TµApplicationException("Hot HTTP scheme.", TµApplicationException::UNAUTHORIZED);
+				TµLog::log('Temma/Web', 'NOTE', 'Not HTTP scheme.');
+				throw new TµApplicationException('Not HTTP scheme.', TµApplicationException::UNAUTHORIZED);
 			}
 			if ($this->https === 'same') {
 				$secure = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] != 'off') ? true : false;
 				if (($ref['scheme'] == 'https' && !$secure) ||
 				    ($ref['scheme'] == 'http' && $secure)) {
-					TµLog::log('Temma/Web', 'WARN', "Referer and local schemes (HTTP/HTTPS) are not the same.");
+					TµLog::log('Temma/Web', 'NOTE', 'Referer and local schemes (HTTP/HTTPS) are not the same.');
 					throw new TµApplicationException("Referer and local schemes (HTTP/HTTPS) are not the same.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
@@ -183,7 +183,7 @@ class Referer extends \Temma\Web\Attribute {
 			}
 			if ($this->domainConfig) {
 				$conf = $this->_config->xtra('security', 'refererDomain');
-			if (is_string($conf))
+				if (is_string($conf))
 					$checkDomains[] = $conf;
 				else if (is_array($conf))
 					$checkDomains = array_merge($checkDomains, $conf);
@@ -197,7 +197,7 @@ class Referer extends \Temma\Web\Attribute {
 					}
 				}
 				if (!$found) {
-					TµLog::log('Temma/Web', 'WARN', "No matching domain.");
+					TµLog::log('Temma/Web', 'NOTE', 'No matching domain.');
 					throw new TµApplicationException("No matching domain.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
@@ -212,13 +212,13 @@ class Referer extends \Temma\Web\Attribute {
 					}
 				}
 				if (!$found) {
-					TµLog::log('Temma/Web', 'WARN', "No matching domain suffix.");
+					TµLog::log('Temma/Web', 'NOTE', 'No matching domain suffix.');
 					throw new TµApplicationException("No matching domain suffix.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
 			// check domain regex
-			if ($this->domainRegex && preg_match($this->domainRegex, $ref['host']) === false) {
-				TµLog::log('Temma/Web', 'WARN', "Domain doesn't match regex.");
+			if ($this->domainRegex && !preg_match($this->domainRegex, $ref['host'])) {
+				TµLog::log('Temma/Web', 'NOTE', "Domain doesn't match regex.");
 				throw new TµApplicationException("Domain doesn't match regex.", TµApplicationException::UNAUTHORIZED);
 			}
 			// check URL
@@ -249,13 +249,13 @@ class Referer extends \Temma\Web\Attribute {
 					}
 				}
 				if (!$found) {
-					TµLog::log('Temma/Web', 'WARN', "No matching URL.");
+					TµLog::log('Temma/Web', 'NOTE', 'No matching URL.');
 					throw new TµApplicationException("No matching URL.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
 			// check URL regex
-			if ($this->urlRegex && preg_match($this->urlRegex, $_SERVER['HTTP_REFERER']) === false) {
-				TµLog::log('Temma/Web', 'WARN', "Referer URL doesn't match regex.");
+			if ($this->urlRegex && !preg_match($this->urlRegex, $_SERVER['HTTP_REFERER'])) {
+				TµLog::log('Temma/Web', 'NOTE', "Referer URL doesn't match regex.");
 				throw new TµApplicationException("Referer URL doesn't match regex.", TµApplicationException::UNAUTHORIZED);
 			}
 			// check path
@@ -286,7 +286,7 @@ class Referer extends \Temma\Web\Attribute {
 					}
 				}
 				if (!$found) {
-					TµLog::log('Temma/Web', 'WARN', "No matching Path.");
+					TµLog::log('Temma/Web', 'NOTE', 'No matching Path.');
 					throw new TµApplicationException("No matching Path.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
@@ -301,7 +301,7 @@ class Referer extends \Temma\Web\Attribute {
 					}
 				}
 				if (!$found) {
-					TµLog::log('Temma/Web', 'WARN', "No matching path prefix.");
+					TµLog::log('Temma/Web', 'NOTE', 'No matching path prefix.');
 					throw new TµApplicationException("No matching path prefix.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
@@ -316,13 +316,13 @@ class Referer extends \Temma\Web\Attribute {
 					}
 				}
 				if (!$found) {
-					TµLog::log('Temma/Web', 'WARN', "No matching path suffix.");
+					TµLog::log('Temma/Web', 'NOTE', 'No matching path suffix.');
 					throw new TµApplicationException("No matching path suffix.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
 			// check path regex
-			if ($this->pathRegex && preg_match($this->pathRegex, $ref['path']) === false) {
-				TµLog::log('Temma/Web', 'WARN', "Path doesn't match regex.");
+			if ($this->pathRegex && !preg_match($this->pathRegex, $ref['path'])) {
+				TµLog::log('Temma/Web', 'NOTE', "Path doesn't match regex.");
 				throw new TµApplicationException("Path doesn't match regex.", TµApplicationException::UNAUTHORIZED);
 			}
 		} catch (TµApplicationException $e) {

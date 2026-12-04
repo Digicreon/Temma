@@ -146,7 +146,7 @@ class Config {
 
 	/**
 	 * Constructor.
-	 * @param	string	$appPath	Path to the application root directory.
+	 * @param	string	$appPath		Path to the application root directory.
 	 * @param	?array	$attributes		(optional) Initialization attributes. SHOULD BE USED BY THE __set_state() METHOD ONLY.
 	 * @param	bool	$includeControllers	(optional) False to not add the controllers directory to the include paths
 	 *						(used by the command-line executions, whose controllers are in the "cli" directory).

@@ -56,11 +56,15 @@ Template-based views (Smarty, PHP) receive all variables not starting with a sin
 variable (see table). Alternatively, assigning `$this['@output']` takes priority: an
 associative array of template variables for template-based views (single-`_` keys are
 removed; `\Temma\Exceptions\Framework` code `BAD_OUTPUT` if it is not an array or has
-integer keys), or the raw data to serialize for the other views.
-When neither `@output` nor their specific variable is defined, the JSON and INI views use all
-template variables except `URL`, `CONTROLLER`, `ACTION`, `filename`, `jsonDebug` (JSON) and
-those starting with `_`, and the iCal view uses the `name`, `description` and `events` variables. Most non-template views also honor a
-`filename` variable to send the stream as a downloadable attachment.
+integer keys), or the raw data to serialize for the other views. When neither `@output`
+nor their specific variable is defined, the JSON and INI views use all template
+variables except `URL`, `CONTROLLER`, `ACTION`, `filename`, `jsonDebug` (JSON) and those
+starting with `_`, and the iCal view uses the `name`, `description` and `events`
+variables. Most non-template views also honor a `filename` variable to send the stream
+as a downloadable attachment. When an output validation contract is set
+(`#[Check\Output]`, see `temma-validation`), the Smarty, PHP, JSON and INI views
+validate their data first (the CSV, RSS and iCal views don't use it); a failure throws a
+`\Temma\Exceptions\Framework` code `BAD_OUTPUT` (HTTP 500, logged as ERROR).
 
 ## Content type
 

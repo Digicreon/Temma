@@ -26,7 +26,7 @@ class Ini extends \Temma\Web\View {
 
 	/**
 	 * Init.
-	 * @throws	\Temma\Exceptions\Application	If data don't respect the output validation contract.
+	 * @throws	\Temma\Exceptions\Framework	If data don't respect the output validation contract (BAD_OUTPUT).
 	 */
 	public function init() : void {
 		$this->_filename = $this->_response->getData('filename');

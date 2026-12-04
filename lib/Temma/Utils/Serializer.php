@@ -9,7 +9,7 @@
 
 namespace Temma\Utils;
 
-use \Temma\Exceptions\Application as TµApplicationException;
+use \Temma\Exceptions\Framework as TµFrameworkException;
 use \Temma\Exceptions\IO as TµIOException;
 
 /**
@@ -95,7 +95,7 @@ class Serializer {
 	 * @param	mixed	$data	The data to encode.
 	 * @param	?string	$type	(optional) Serialization type. By default, try to infere from the file name's extension.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function write(string $path, mixed $data, ?string $type=null) : void {
 		if (!$type) {
@@ -149,7 +149,7 @@ class Serializer {
 	 * @param	string	$path	Path to the file.
 	 * @param	mixed	$data	The data to encode.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function writeYaml(string $path, mixed $data) : void {
 		$stream = self::encodeYaml($data);
@@ -161,7 +161,7 @@ class Serializer {
 	 * @param	string	$path	Path to the file.
 	 * @param	mixed	$data	The data to encode.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function writeNeon(string $path, mixed $data) : void {
 		$stream = self::encodeNeon($data);
@@ -188,7 +188,7 @@ class Serializer {
 	 * @param	string	$type	The serialization type.
 	 * @return	string	The serialized stream.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function encode(mixed $data, string $type) : string {
 		if ($type == self::PHP)
@@ -290,11 +290,11 @@ class Serializer {
 	 * Serialize data to YAML stream.
 	 * @param	mixed	$data	The data to encode.
 	 * @return	string	The YAML stream.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function encodeYaml(mixed $data) : string {
 		if (!extension_loaded('yaml'))
-			throw new TµApplicationException("Unable to encode YAML stream. The YAML extension is not loaded.", TµApplicationException::DEPENDENCY);
+			throw new TµFrameworkException('Unable to encode YAML stream. The YAML extension is not loaded.', TµFrameworkException::DEPENDENCY);
 		$stream = yaml_emit($data, YAML_UTF8_ENCODING, YAML_CR_BREAK);
 		return ($stream);
 	}
@@ -303,11 +303,11 @@ class Serializer {
 	 * @param	mixed	$data	The data to encode.
 	 * @return	string	The NEON stream.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function encodeNeon(mixed $data) : string {
 		if (!class_exists('\Nette\Neon\Neon'))
-			throw new TµApplicationException("Unable to encode NEON stream. The Neon library is not loaded.", TµApplicationException::DEPENDENCY);
+			throw new TµFrameworkException('Unable to encode NEON stream. The Neon library is not loaded.', TµFrameworkException::DEPENDENCY);
 		try {
 			$stream = \Nette\Neon\Neon::encode($data);
 		} catch (\Exception $e) {
@@ -351,7 +351,7 @@ class Serializer {
 	 *					Defaults to [TµSerializer::PHP, TµSerializer::JSON, TµSerializer::INI, TµSerializer::YAML, TµSerializer::NEON, TµSerializer::XML]
 	 * @return	mixed	The unserialized file's data.
 	 * @throws	\Temma\Exceptions\IO		If there is no suitable file.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function readFromPrefix(string $prefixPath, array $types=[self::PHP, self::JSON, self::INI, self::YAML, self::NEON, self::XML]) : mixed {
 		foreach ($types as $type) {
@@ -372,7 +372,7 @@ class Serializer {
 	 * @param	?string	$type	(optional) Type of the file. If not given, infere the type from the filename's extension.
 	 * @return	mixed	The decoded data.
 	 * @throws	\Temma\Exceptions\IO	If the file can't be read or if its format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function read(string $path, ?string $type=null) : mixed {
 		// manage file's type
@@ -453,7 +453,7 @@ class Serializer {
 	 * @param	string	$path	Path to the YAML file.
 	 * @return	mixed	The decoded data.
 	 * @throws	\Temma\Exceptions\IO	If the file can't be read or if its format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency cannot be satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency cannot be satisfied.
 	 */
 	static public function readYaml(string $path) : mixed {
 		$stream = self::_readFile($path, 'YAML');
@@ -465,7 +465,7 @@ class Serializer {
 	 * @param	string	$path	Path to the NEON file.
 	 * @return	mixed	The decoded data.
 	 * @throws	\Temma\Exceptions\IO	If the file can't be read or if its format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency cannot be satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency cannot be satisfied.
 	 */
 	static public function readNeon(string $path) : mixed {
 		$stream = self::_readFile($path, 'NEON');
@@ -500,7 +500,7 @@ class Serializer {
 	 * @param	string|array	$types	(optional) The type of the stream, or a list of accepted types (by priority).
 	 * @return	mixed		The decoded data.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency is not satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency is not satisfied.
 	 */
 	static public function decode(string $stream, string|array $types=[self::PHP, self::JSON, self::INI, self::YAML, self::NEON, self::XML]) : mixed {
 		$types = is_array($types) ? array_values($types) : [$types];
@@ -628,11 +628,11 @@ class Serializer {
 	 * @param	string	$stream	The YAML stream to decode.
 	 * @return	mixed	The decoded data.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency cannot be satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency cannot be satisfied.
 	 */
 	static public function decodeYaml(string $stream) : mixed {
 		if (!extension_loaded('yaml'))
-			throw new TµApplicationException("Unable to decode YAML stream. The YAML extension is not loaded.", TµApplicationException::DEPENDENCY);
+			throw new TµFrameworkException('Unable to decode YAML stream. The YAML extension is not loaded.', TµFrameworkException::DEPENDENCY);
 		// parsing, without PHP warnings
 		set_error_handler(function() {
 			return (true);
@@ -651,11 +651,11 @@ class Serializer {
 	 * @param	string	$stream	The NEON stream to decode.
 	 * @return	mixed	The decoded data.
 	 * @throws	\Temma\Exceptions\IO	If the format is not correct.
-	 * @throws	\Temma\Exceptions\Application	If a required dependency cannot be satisfied.
+	 * @throws	\Temma\Exceptions\Framework	If a required dependency cannot be satisfied.
 	 */
 	static public function decodeNeon(string $stream) : mixed {
 		if (!class_exists('\Nette\Neon\Neon'))
-			throw new TµApplicationException("Unable to decode NEON stream. The Neon library is not loaded.", TµApplicationException::DEPENDENCY);
+			throw new TµFrameworkException('Unable to decode NEON stream. The Neon library is not loaded.', TµFrameworkException::DEPENDENCY);
 		try {
 			$data = \Nette\Neon\Neon::decode($stream);
 		} catch (\Exception $e) {
@@ -1052,3 +1052,4 @@ class Serializer {
 		return ($result);
 	}
 }
+

@@ -46,8 +46,9 @@ use the dedicated skill mentioned for details.
 - Access control by hiding URLs is not access control (default routing exposes every
   public method: a public method IS a routable action; helpers must be `private`/`protected`).
 - State-changing actions should be restricted to the right HTTP method
-  (`#[TµPost]`, `#[TµDelete]`...); `#[TµReferer]` adds a same-origin check on top for
-  sensitive form targets.
+  (`#[TµPost]`, `#[TµDelete]`...); `#[TµReferer(true)]` adds a same-domain check on top
+  for sensitive form targets (without argument, `#[TµReferer]` only checks that a referer
+  is present).
 - APIs: HTTPS mandatory (HTTP Basic keys travel on every request); private keys stored
   hashed (`password_hash()`), never in clear.
 

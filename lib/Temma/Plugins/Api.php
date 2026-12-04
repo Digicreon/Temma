@@ -183,27 +183,42 @@ class Api extends \Temma\Web\Plugin {
 	 */
 	private function _manageUrl() : void {
 		// get the version ("v1", "v2"...)
-		$version = $this->_loader->request->getController();
+		$version = $this->_request->getController() ?? '';
 		// check the version
-		if ($version[0] != 'v' || !ctype_digit(mb_substr($version, 1))) {
-			TµLog::log('Temma/Web', 'WARN', "Incorrect API version number '$version'.");
+		if (!str_starts_with($version, 'v') || !ctype_digit(mb_substr($version, 1))) {
+			TµLog::log('Temma/Web', 'NOTE', "Incorrect API version number '$version'.");
 			$this->_httpError(400);
 			throw new \Temma\Exceptions\FlowHalt();
 		}
 		// manage the URL
 		$url = $this['URL'];
-		$url = mb_substr($url, mb_strlen($version) + 1); 
+		$url = mb_substr($url, mb_strlen($version) + 1);
 		$this['URL'] = $url;
-		$controller = $this->_loader->request->getAction();
+		$controller = $this->_request->getAction();
+		// the controller name can't contain a namespace (it may come from another part of the URL, if the URL was
+		// modified by another plugin)
+		if (str_contains(($controller ?? ''), '\\')) {
+			TµLog::log('Temma/Web', 'NOTE', 'Incorrect API controller name ' . json_encode($controller, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . '.');
+			$this->_httpError(404);
+			throw new \Temma\Exceptions\FlowHalt();
+		}
+		// the controller name must start with a lower-case character (same check as the framework for the controller
+		// names without namespace)
+		$firstLetter = mb_substr(($controller ?? ''), 0, 1);
+		if ($firstLetter != lcfirst($firstLetter)) {
+			TµLog::log('Temma/Web', 'NOTE', 'Incorrect API controller name ' . json_encode($controller, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . ' (must start with a lower-case character).');
+			$this->_httpError(404);
+			throw new \Temma\Exceptions\FlowHalt();
+		}
 		$this['CONTROLLER'] = $controller;
-		$params = $this->_loader->request->getParams();
+		$params = $this->_request->getParams();
 		$action = array_shift($params);
-		$this->_loader->request->setAction($action);
+		$this->_request->setAction($action);
 		$this['ACTION'] = $action;
-		$this->_loader->request->setParams($params);
+		$this->_request->setParams($params);
 		// set the controller's namespace prefix
 		$ctrlName = $version . "\\" . $controller;
-		$this->_loader->request->setController($ctrlName);
+		$this->_request->setController($ctrlName);
 	}
 	/** Fetch the user from the given API keys (HTTP Basic authentication or bearer token). */
 	private function _authenticateUser() : void {

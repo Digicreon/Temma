@@ -27,7 +27,7 @@ abstract class Attribute implements \ArrayAccess {
 	protected ?\Temma\Web\Request $_request = null;
 	/** Response. */
 	protected ?\Temma\Web\Response $_response = null;
-	/** Session. */
+	/** Session (null if sessions are disabled). */
 	protected ?\Temma\Base\Session $_session = null;
 
 	/* ********** INITIALIZATION AND PROCESSING ********** */
@@ -43,7 +43,8 @@ abstract class Attribute implements \ArrayAccess {
 		$this->_config = $loader->config;
 		$this->_request = $loader->request;
 		$this->_response = $loader->response;
-		$this->_session = $loader->session;
+		// the session is not created if it doesn't exist (sessions disabled)
+		$this->_session = $loader->get('session', null, false);
 	}
 	/**
 	 * Processing of the attribute.

@@ -42,7 +42,21 @@ controller.
 ## Configuration
 
 The `plugins` key of `etc/temma.php` declares the chains. Plugins run in declaration
-order:
+order. The global pre-plugins (`_pre` at the first level of `plugins`) are executed first;
+then the pre-plugins specific to the controller and to the action are listed with the
+final names of the controller and of the action (after the URL rewriting done by the
+global plugins, like Language or KebabCaseUrl), and executed.
+
+The key of a configuration specific to a controller is either the full name of the
+controller object, with or without leading backslash (`'Admin'`, `'\Admin'`,
+`'\MyApp\Controllers\Admin'`; with a `defaultNamespace`, the full name is required), or
+the name of the controller as it is in the URL, after the rewriting done by the global
+pre-plugins (`'admin'`; `'v1\user'` with the Api plugin). Prefer the object name: it
+designates the controller whatever the way it is reached (route, root controller,
+default controller, Api plugin...), whereas the URL name applies only when the
+controller is reached by this name. The same rule applies to the inverse keys
+(leading hyphen). For access control, prefer the attributes (`#[TµAuth]`, see the
+`temma-auth` skill): they apply whatever the way the controller is reached.
 
 ```php
 'plugins' => [
@@ -50,8 +64,8 @@ order:
 	'_pre'  => ['AuthenticationPlugin', '\MyApp\SomePlugin'],
 	'_post' => ['CleanSessionPlugin'],
 
-	// plugins for one controller only
-	'Homepage' => [
+	// plugins for one controller only (full name of the controller object)
+	'\MyApp\Controllers\Homepage' => [
 		'_pre'  => ['SomePlugin'],
 		'_post' => ['LastPlugin'],
 		// plugins for one action of this controller
@@ -64,8 +78,8 @@ order:
 		],
 	],
 
-	// for all controllers except one (leading hyphen)
-	'-Auth' => [
+	// for all controllers except one (leading hyphen), here the Auth controller of Temma
+	'-\Temma\Controllers\Auth' => [
 		'_pre' => ['AuthPlugin'],
 	],
 ],
@@ -75,28 +89,53 @@ Built-in plugins, ready to enable: `\Temma\Plugins\Api` (see the `temma-api` ski
 `\Temma\Plugins\Router` (advanced routing, see `temma-controller`),
 `\Temma\Plugins\Cache` (full-page cache), `\Temma\Plugins\Debug` (debug toolbar, never in
 production), `\Temma\Plugins\Language` (localization), `\Temma\Plugins\KebabCaseUrl`
-(kebab-case URLs). The advanced router also supports per-route `_pre`/`_post` lists.
+(kebab-case URLs, see below). The advanced router also supports per-route `_pre`/`_post`
+lists.
+
+### KebabCaseUrl plugin
+
+`/my-controller/some-action/first-param` runs `MyController::someAction('first-param')`
+(the parameters are not converted):
+- a controller or action name with an upper case character, a non-ASCII character, or
+  not in canonical kebab case (underscore, dash at the beginning or at the end, double
+  dash, dash not followed by a letter), gives a 404 error (NOTE log); with the Api
+  plugin, the check applies to the controller name without the version
+  (`/v1/-my-thing/...` gives a 404 error);
+- each upper case letter of a method or controller name matches a dash followed by a
+  letter: write acronyms as words (`showPdf()` is reachable as `/show-pdf`; `showPDF()`
+  would need `/show-p-d-f`; the `PdfExport` controller is reachable as `/pdf-export`);
+  a digit is not preceded by a dash (`show2fa()` is reachable as `/show2fa`, and
+  `/show-2fa` gives a 404 error; `tab2Edit()` is reachable as `/tab2-edit`);
+- place it after the Language and Api plugins in `_pre`: it also converts the controller
+  with a namespace set by the Api plugin (`/v1/my-thing/some-action` runs
+  `\v1\MyThing::someAction()`);
+- it is not used with the Router plugin: the routes give the controllers and the actions
+  directly (`'GET:/my-ctrl/show-pdf' => '\MyApp\Controllers\MyCtrl::showPdf()'`);
+- the `CONTROLLER` and `ACTION` template variables receive the converted names, without
+  the namespace added by another plugin (`myThing` and `someAction`);
+- the keys of the `routes` configuration (controller aliases) are compared to the
+  converted name: write `'aboutUs' => '\MyApp\Controllers\About'` for `/about-us`.
 
 ## Modifying the request (controller/action rewriting)
 
-A plugin can rewrite what the framework will execute, through
-`$this->_loader->request`: `getController()`, `getAction()`, `getParams()`,
-`getParam($i)`, and their setters `setController()`, `setAction()`, `setParams()`,
-`setParam($i, $v)`. When changing controller or action, also update the `CONTROLLER`,
-`ACTION` and `URL` template variables. Classic example, a language-prefix extractor
-(`/en/article/show/123` handled as `/article/show/123`):
+A plugin can rewrite what the framework will execute, through `$this->_request`:
+`getController()`, `getAction()`, `getParams()`, `getParam($i)`, and their setters
+`setController()`, `setAction()`, `setParams()`, `setParam($i, $v)`. When changing
+controller or action, also update the `CONTROLLER`, `ACTION` and `URL` template
+variables. Classic example, a language-prefix extractor (`/en/article/show/123` handled
+as `/article/show/123`):
 
 ```php
 class LangExamplePlugin extends \Temma\Web\Plugin {
 	public function preplugin() {
 		$lang = $this['CONTROLLER'];                     // first URL chunk
 		$newController = $this['ACTION'];
-		$params = $this->_loader->request->getParams();
+		$params = $this->_request->getParams();
 		$newAction = array_shift($params);
 		// shift everything one chunk left
-		$this->_loader->request->setController($newController);
-		$this->_loader->request->setAction($newAction);
-		$this->_loader->request->setParams($params);
+		$this->_request->setController($newController);
+		$this->_request->setAction($newAction);
+		$this->_request->setParams($params);
 		// keep template variables in sync
 		$this['lang'] = $lang;
 		$this['CONTROLLER'] = $newController;

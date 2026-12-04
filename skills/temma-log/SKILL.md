@@ -85,6 +85,20 @@ groups all messages of a single request. Declare its class name in `logManager`.
 - `ERROR`/`CRIT` should mean "someone must look at this": pair them with a log manager
   or monitoring in production.
 
+## Levels used by the web framework (`Temma/Web` class)
+
+- `NOTE`: requests refused by the framework (invalid URL, unknown action, URL parameters
+  which don't match the action's signature: 404) and refusals of the attributes (`Auth`,
+  `Method`, `Methods\*`, `Referer`, `Check\*`); the entry point of the framework logs
+  the HTTP 4xx errors at this level too (including the `\Temma\Exceptions\Http` and
+  `\Temma\Exceptions\Application` thrown by a controller, whose message starts with
+  the names of the controller and of the method; see the `temma-controller` skill).
+- `ERROR`: any other exception thrown by a controller (HTTP 500), and the other errors
+  reaching the entry point of the framework; the exceptions which are neither
+  `\Temma\Exceptions\Http` nor `\Temma\Exceptions\Application` are logged with their
+  stack trace (`\Temma\Exceptions\Framework` included, e.g. output data which don't
+  respect the validation contract: `BAD_OUTPUT` code, HTTP 500).
+
 ## Further reading
 
 - https://www.temma.net/en/documentation/log

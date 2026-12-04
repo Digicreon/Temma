@@ -101,6 +101,16 @@ check("with a contract, validated data are sent (undeclared key removed)", $resu
 $result = render(['@output' => ['id' => '12', 'secret' => 'xyz']],
                  ['type' => 'assoc', 'keys' => ['id' => 'int']]);
 check("with a contract, '@output' data are validated and converted", $result === ['id' => 12]);
+try {
+	render(['@output' => ['id' => 'abc']], ['type' => 'assoc', 'keys' => ['id' => 'int']]);
+	$contractError = null;
+} catch (\Throwable $e) {
+	while (ob_get_level() > 1)
+		ob_end_clean();
+	$contractError = $e;
+}
+check("data which don't respect the contract raise a Framework exception (server error, BAD_OUTPUT)",
+      ($contractError instanceof \Temma\Exceptions\Framework) && ($contractError->getCode() === \Temma\Exceptions\Framework::BAD_OUTPUT));
 $result = render([
 	'id'        => 5,
 	'secret'    => 'xyz',
@@ -123,3 +133,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

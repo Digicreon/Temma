@@ -66,7 +66,15 @@ or, with positional parameters: `bin/comma User/add "Luke Skywalker" luke@rebell
   feeds `bin/comma help`.
 - Differences with web: no routing, no plugins, no views (write to stdout), and
   `$this->_request` only carries the command-line parameters. The `controllers/`
-  directory is not in the include paths: web controllers can't be executed by Comma.
+  directory is not in the include paths: no class of this directory can be loaded by
+  Comma (web controllers, but also their parent classes, helpers or attribute classes
+  placed there); put the classes shared by web and CLI controllers in `lib/`.
+- Put command-line controllers in `cli/` or in a namespace: a controller placed in `lib/`
+  (or another include path of the web application) without namespace is also reachable
+  through a URL, and so is a controller whose namespace is the `defaultNamespace` of the
+  web application (e.g. `\App\Cleanup` in `lib/App/` with `defaultNamespace` `\App`).
+  Only the built-in commands of Temma (`\Temma\Cli` namespace, see below) are
+  protected: they are never executed by a web request (404, NOTE log).
 
 Options placed **before** the controller name tune Comma itself:
 `bin/comma conf=etc/temma-test.php User/add ...` (alternate configuration file),

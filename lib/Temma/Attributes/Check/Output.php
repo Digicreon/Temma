@@ -17,13 +17,14 @@ use \Temma\Exceptions\FlowHalt as TµFlowHalt;
  * Attribute used to validate output data.
  *
  * This attribute can be used on a controller class (applied to all methods) or on a specific action.
+ * The contract is applied by the Smarty, PHP, JSON and INI views (the CSV, RSS and iCal views don't use it).
  *
  * Examples:
  * ```php
  * use \Temma\Attributes\Check\Output as TµCheckOutput;
  *
  * // check for an "id" template variable (integer between 5 and 128, strictly validated)
- * #[TµCheckOutput(['=id' => 'int; min: 5; max: 128'])]
+ * #[TµCheckOutput(['id' => '=int; min: 5; max: 128'])]
  *
  * // check for a "name" variable (string), a "mail" variable (email), and an optional "balance" variable (float)
  * #[TµCheckOutput([
@@ -51,3 +52,4 @@ class Output extends \Temma\Web\Attribute {
 		$this->_response->setValidationContract($this->contract);
 	}
 }
+

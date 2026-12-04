@@ -49,7 +49,7 @@ class Head extends \Temma\Web\Attribute {
 			$this->_redirect($url);
 			throw new \Temma\Exceptions\FlowHalt();
 		}
-		TµLog::log('Temma/Web', 'WARN', "Unauthorized method '{$_SERVER['REQUEST_METHOD']}'.");
+		TµLog::log('Temma/Web', 'NOTE', "Unauthorized method '{$_SERVER['REQUEST_METHOD']}'.");
 		throw new TµApplicationException("Unauthorized method '{$_SERVER['REQUEST_METHOD']}'.", TµApplicationException::UNAUTHORIZED);
 	}
 }

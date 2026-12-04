@@ -115,12 +115,12 @@ class Auth extends \Temma\Web\Attribute {
 			// check authentication
 			if ($this->authenticated === true && !($this[$authVariable]['id'] ?? false)) {
 				$authError = 'not_authenticated';
-				TµLog::log('Temma/Web', 'WARN', "User is not authenticated (while an authenticated user is expected).");
+				TµLog::log('Temma/Web', 'NOTE', 'User is not authenticated (while an authenticated user is expected).');
 				throw new TµApplicationException("User is not authenticated.", TµApplicationException::AUTHENTICATION);
 			}
 			if ($this->authenticated === false && ($this[$authVariable]['id'] ?? false)) {
 				$authError = 'authenticated';
-				TµLog::log('Temma/Web', 'WARN', "User is authenticated (while a unauthenticated user is expected).");
+				TµLog::log('Temma/Web', 'NOTE', 'User is authenticated (while an unauthenticated user is expected).');
 				throw new TµApplicationException("User is authenticated.", TµApplicationException::AUTHENTICATION);
 			}
 			// check roles
@@ -135,7 +135,7 @@ class Auth extends \Temma\Web\Attribute {
 						if (($userRoles[$role] ?? false)) {
 							$authError = 'forbidden_role';
 							$authErrorData = $role;
-							TµLog::log('Temma/Web', 'WARN', "User has the forbidden role '$role'.");
+							TµLog::log('Temma/Web', 'NOTE', "User has the forbidden role '$role'.");
 							throw new TµApplicationException("User has the forbidden role '$role'.", TµApplicationException::UNAUTHORIZED);
 						}
 					}
@@ -147,7 +147,7 @@ class Auth extends \Temma\Web\Attribute {
 				}
 				if (!$found) {
 					$authError = 'no_role';
-					TµLog::log('Temma/Web', 'WARN', "User has no matching role.");
+					TµLog::log('Temma/Web', 'NOTE', 'User has no matching role.');
 					throw new TµApplicationException("User has no matching role.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
@@ -163,7 +163,7 @@ class Auth extends \Temma\Web\Attribute {
 						if (($userServices[$service] ?? false)) {
 							$authError = 'forbidden_service';
 							$authErrorData = $service;
-							TµLog::log('Temma/Web', 'WARN', "User has access to the forbidden service '$service'.");
+							TµLog::log('Temma/Web', 'NOTE', "User has access to the forbidden service '$service'.");
 							throw new TµApplicationException("User has access to the forbidden service '$service'.", TµApplicationException::UNAUTHORIZED);
 						}
 					}
@@ -175,14 +175,11 @@ class Auth extends \Temma\Web\Attribute {
 				}
 				if (!$found) {
 					$authError = 'no_service';
-					TµLog::log('Temma/Web', 'WARN', "User has no matching access.");
+					TµLog::log('Temma/Web', 'NOTE', 'User has no matching access.');
 					throw new TµApplicationException("User has no matching access.", TµApplicationException::UNAUTHORIZED);
 				}
 			}
 		} catch (TµApplicationException $e) {
-			// store URL
-			if ($this->storeUrl)
-				$this->_session->set('authRequestedUrl', $this['URL']);
 			// manage redirection URL
 			$url = $this->redirect ?:                                  // direct URL
 			       $this[$this->redirectVar] ?:                        // template variable
@@ -190,9 +187,15 @@ class Auth extends \Temma\Web\Attribute {
 			       $this->_config->xtra('security', 'redirect');       // general configuration
 			if ($url) {
 				TµLog::log('Temma/Web', 'DEBUG', "Redirecting to '$url'.");
-				$this->_session['__authError'] = $authError;
+				// store the requested URL and the error in the session (without session, they are not stored: the
+				// sessions may be disabled on purpose, e.g. for an API)
+				if (!$this->_session)
+					TµLog::log('Temma/Web', 'NOTE', 'No session: the requested URL and the authentication error are not stored.');
+				if ($this->storeUrl)
+					$this->_session?->set('authRequestedUrl', $this['URL']);
+				$this->_session?->set('__authError', $authError);
 				if ($authErrorData)
-					$this->_session['__authErrorData'] = $authErrorData;
+					$this->_session?->set('__authErrorData', $authErrorData);
 				$this->_redirect($url);
 				throw new \Temma\Exceptions\FlowHalt();
 			}
