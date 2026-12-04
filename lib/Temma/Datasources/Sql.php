@@ -83,9 +83,9 @@ use \Temma\Exceptions\Database as TµDatabaseException;
  *     $db->exec("INSERT foobar");
  * });
  * // other kind of transactional requests
+ * // start the transaction (outside of the try block: if it fails, there is no transaction to roll back)
+ * $db->startTransaction();
  * try {
- *     // start the transaction
- *     $db->startTransaction();
  *     // insertion request
  *     $db->exec("INSERT INTO Foo SET name = 'pouet'");
  *     // bad request, will raise an exception
@@ -97,6 +97,14 @@ use \Temma\Exceptions\Database as TµDatabaseException;
  *     $db->rollback();
  * }
  * </code>
+ *
+ * Connection loss (MySQL/MariaDB): when a request fails because the connection to the server was lost (server
+ * restarted, connection closed by the server after its "wait_timeout"...), a new connection is opened and the request
+ * is executed again (once). A request interrupted by the loss of the connection may thus be executed twice.
+ * Inside a transaction, the request is not executed again: the transaction is lost, the \PDOException is thrown, and
+ * the next requests fail too until rollback() is called (they are not executed outside of the transaction).
+ * Statements created by prepare() are not concerned. The state of the session (variables, temporary tables, locks)
+ * is lost with the connection.
  *
  * For use as a regular datasource (key-value mode, available with MySQL/MariaDB, PostgreSQL and SQLite),
  * you must create a table named 'TemmaData'. Keys are case-sensitive. With MySQL/MariaDB, keys must
@@ -135,6 +143,10 @@ class Sql extends \Temma\Base\Datasource {
 		'sqlite2',
 		'4D',
 	];
+	/** Constant: MySQL error "server has gone away" (connection lost). */
+	const MYSQL_SERVER_GONE = 2006;
+	/** Constant: MySQL error "lost connection to server during query". */
+	const MYSQL_SERVER_LOST = 2013;
 	/** Database connection objet. */
 	protected ?\PDO $_db = null;
 	/** Database type. */
@@ -262,8 +274,20 @@ class Sql extends \Temma\Base\Datasource {
 	/**
 	 * Manage a transaction automatically. The transaction is started, then the given function is called.
 	 * If the function throws an exception, the transaction is rolled back (the exception is not propagated);
+	 * if it raises a PHP error (\Error), the transaction is rolled back and the error is propagated;
 	 * otherwise, the transaction is committed.
+	 * If the commit fails (e.g. connection lost, or failure of a buffered request of the function still pending at the
+	 * end of the function, executed by the commit), the transaction is rolled back and the exception is thrown.
 	 * @param	callable	$callback	Anonymous function, which receives the current object as parameter.
+	 * @throws	\Error	If the function raised a PHP error (the transaction is rolled back).
+	 * @throws	\PDOException	If the server returns an error when the transaction is started or committed
+	 *				(connection lost, see the class documentation; SQL error of a buffered request
+	 *				executed by startTransaction() or commit()), or if PDO refuses it (a transaction is
+	 *				already active; no active transaction at the commit, after an implicit commit by
+	 *				MySQL); if the commit failed, the transaction is rolled back.
+	 * @throws	\Exception	If the transaction can't be started, or if the commit failed without error from the
+	 *				server (the transaction is rolled back).
+	 * @throws	\Temma\Exceptions\Database	If the connection to the server can't be opened (or opened again after its loss).
 	 */
 	public function transaction(callable $callback) : void {
 		TµLog::log('Temma/Base', 'DEBUG', "Starting a transaction.");
@@ -271,52 +295,107 @@ class Sql extends \Temma\Base\Datasource {
 		try {
 			$callback($this);
 		} catch (\Exception $e) {
-			$this->rollback();
+			// (the transaction may have been lost with the connection to the server)
+			if ($this->inTransaction())
+				$this->rollback();
 			return;
+		} catch (\Error $error) {
+			// PHP error (bug): the transaction is rolled back, and the error is propagated
+			if ($this->inTransaction())
+				$this->rollback();
+			throw $error;
 		}
-		$this->commit();
+		// commit (if it fails, the transaction is rolled back, so the connection is usable again)
+		try {
+			$this->commit();
+		} catch (\Throwable $t) {
+			if ($this->inTransaction())
+				$this->rollback();
+			throw $t;
+		}
 	}
 	/**
 	 * Start a transaction.
-	 * @throws      \Exception	If it's not possible to start the transaction.
+	 * The buffered requests waiting for execution are executed first (outside of the transaction). If one of them
+	 * fails, the exception is thrown and no transaction is started.
+	 * @throws	\Exception	If it's not possible to start the transaction.
+	 * @throws	\Temma\Exceptions\Database	If the connection to the server can't be opened (or opened again after its loss).
+	 * @throws	\PDOException	If the server returns an error (SQL error, connection lost during a transaction: see the
+	 *				class documentation), or if a transaction is already active.
 	 */
 	public function startTransaction() : void {
 		TµLog::log('Temma/Base', 'DEBUG', "Beginning transaction.");
 		if (!$this->_enabled)
 			return;
-		$this->connect();
-		if ($this->_db->beginTransaction() === false) {
+		// the buffered requests added before the transaction are executed before it
+		$this->execBufferedRequests();
+		if ($this->_pdoCall(fn(\PDO $db) => $db->beginTransaction()) === false) {
 			TµLog::log('Temma/Base', 'ERROR', "Unable to start a new transaction.");
 			throw new \Exception("Unable to start a new transaction.");
 		}
 	}
 	/**
 	 * Commit a transaction.
-	 * @throws      \Exception	If the commit failed.
+	 * The buffered requests waiting for execution are executed first (in the transaction).
+	 * @throws	\Exception	If the commit failed.
+	 * @throws	\Temma\Exceptions\Database	If the connection to the server can't be opened (or opened again after its loss).
+	 * @throws	\PDOException	If the server returns an error (SQL error, connection lost during a transaction: see the
+	 *				class documentation), or if there is no active transaction (e.g. after an implicit
+	 *				commit by MySQL, caused by a DDL request).
 	 */
 	public function commit() : void {
 		TµLog::log('Temma/Base', 'DEBUG', "Committing transaction.");
 		if (!$this->_enabled)
 			return;
-		$this->connect();
-		if ($this->_db->commit() === false) {
+		// the buffered requests added during the transaction are executed in the transaction
+		$this->execBufferedRequests();
+		if ($this->_pdoCall(fn(\PDO $db) => $db->commit()) === false) {
 			TµLog::log('Temma/Base', 'ERROR', "Error during transaction commit.");
 			throw new \Exception("Error during transaction commit.");
 		}
 	}
 	/**
 	 * Rollback a transaction.
-	 * @throws      \Exception	If the rollback failed.
+	 * If a transaction is in progress, the buffered requests waiting for execution are removed (they are never
+	 * executed).
+	 * If the connection to the server was lost, the transaction is lost too: the connection is closed (WARN log, the
+	 * next request opens a new one) and no exception is thrown.
+	 * @throws	\Exception	If the rollback failed.
+	 * @throws	\PDOException	If there is no active transaction (e.g. after an implicit commit by MySQL, caused by a DDL
+	 *				request), or if the server returns another error.
 	 */
 	public function rollback() : void {
 		TµLog::log('Temma/Base', 'DEBUG', "Rollbacking transaction.");
 		if (!$this->_enabled)
 			return;
+		// the buffered requests added during the transaction are rolled back too (they are never executed); without
+		// transaction (e.g. startTransaction() failed on a buffered request), the buffered requests are kept
+		if ($this->inTransaction())
+			$this->_bufferedRequests = [];
+		// (direct call to PDO: a lost connection is not opened again, the transaction is lost anyway)
 		$this->connect();
-		if ($this->_db->rollback() === false) {
+		try {
+			$result = $this->_db->rollback();
+		} catch (\PDOException $pe) {
+			if (!self::_isConnectionLost($pe))
+				throw $pe;
+			// the transaction was lost with the connection: nothing to roll back, the connection is closed (the next
+			// request opens a new one)
+			TµLog::log('Temma/Base', 'WARN', 'Connection to the database lost, the transaction is lost: ' . $pe->getMessage());
+			$this->disconnect();
+			return;
+		}
+		if ($result === false) {
 			TµLog::log('Temma/Base', 'ERROR', "Error during transaction rollback.");
 			throw new \Exception("Error during transaction rollback.");
 		}
+	}
+	/**
+	 * Tell if a transaction is in progress (started with startTransaction() or transaction()).
+	 * @return	bool	True if a transaction is in progress.
+	 */
+	public function inTransaction() : bool {
+		return ($this->_db?->inTransaction() ?? false);
 	}
 
 	/* ********** SPECIAL REQUESTS ********** */
@@ -385,6 +464,7 @@ class Sql extends \Temma\Base\Datasource {
 	}
 	/**
 	 * Creates a prepared query.
+	 * The buffered requests waiting for execution are executed before each execution of the prepared query.
 	 * @param	string	$sql	The SQL request.
 	 * @return	\Temma\Datasources\SqlStatement	The statement object.
 	 * @throws	\Temma\Exceptions\Database	If an error occurs.
@@ -411,53 +491,46 @@ class Sql extends \Temma\Base\Datasource {
 	 * Executes a SQL request without fetching data.
 	 * @param	string	$sql		The SQL request.
 	 * @param	bool	$buffered	(optional) Set to true for buffered request.
-	 *					Buffered requests are not executed, until a normal request
-	 *					is executed. In this case, the buffered requests are
-	 *					executed first (FIFO ordering). (default value: false)
+	 *					Buffered requests are not executed until a non-buffered request (or a
+	 *					prepared query, see prepare()) is executed, or until startTransaction() or
+	 *					commit() is called (rollback() removes them); the buffered requests are then
+	 *					executed first (FIFO ordering, see execBufferedRequests()).
+	 *					A request with parameters is never buffered. (default value: false)
 	 * @param	array	$parameters	(optional) Array of parameters.
 	 * @return	int	The number of modified lines, or 0 if the request is buffered.
 	 * @throws	\Temma\Exceptions\Database	If something went wrong.
+	 * @throws	\PDOException	If the server returns an error (SQL error, connection lost during a transaction: see the
+	 *				class documentation).
 	 */
 	public function exec(string $sql, bool $buffered=false, ?array $parameters=null) : int {
 		TµLog::log('Temma/Base', 'DEBUG', "SQL query: $sql");
 		if (!$this->_enabled)
 			return (0);
-		if ($parameters) {
-			$buffered = false;
-		} else {
-			/*
-			 * Add the new request to the list of buffered requests.
-			 * If the new request is buffered, it is not processed for now.
-			 * If the new request is not buffered, it will be processed
-			 * after the buffered requests.
-			 */
+		// a buffered request (without parameters) is added to the list, it is not processed for now
+		if ($buffered && !$parameters) {
 			$this->_bufferedRequests[] = $sql;
-		}
-		if ($buffered)
 			return (0);
-		$this->connect();
-		// process buffered requests
-		$lineCount = $this->execBufferedRequests();
-		if (!$parameters)
-			return ($lineCount);
-		// prepare the request
-		try {
-			$statement = $this->_db->prepare($sql);
-		} catch (\PDOException $pe) {
-			TµLog::log('Temma/Base', 'ERROR', 'Database prepare error: ' . $pe->getMessage());
-			throw new TµDatabaseException($pe->getMessage(), TµDatabaseException::QUERY);
 		}
-		if ($statement === false) {
-			$errStr = 'Database prepare error: ' . $this->getError();
-			TµLog::log('Temma/Base', 'ERROR', $errStr);
-			throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
-		}
-		// execute the request
-		if (!$statement->execute($parameters)) {
-			$err = $statement->errorCode();
-			throw new TµDatabaseException($err, TµDatabaseException::QUERY);
-		}
-		return ($statement->rowCount());
+		// process the buffered requests, then the request (on error, the request is not put in the list of buffered
+		// requests: the caller receives an exception, so the request must not be executed later)
+		$this->execBufferedRequests();
+		return ($this->_pdoCall(function(\PDO $db) use ($sql, $parameters) {
+			if (!$parameters) {
+				$lineCount = $db->exec($sql);
+				if ($lineCount === false) {
+					$errStr = 'Database request error: ' . $this->getError();
+					TµLog::log('Temma/Base', 'ERROR', $errStr);
+					throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
+				}
+				return ($lineCount);
+			}
+			$statement = $this->_prepareStatement($db, $sql);
+			if (!$statement->execute($parameters)) {
+				$err = $statement->errorCode();
+				throw new TµDatabaseException($err, TµDatabaseException::QUERY);
+			}
+			return ($statement->rowCount());
+		}));
 	}
 	/**
 	 * Execute an SQL request and fetch one line of data.
@@ -467,6 +540,8 @@ class Sql extends \Temma\Base\Datasource {
 	 * @return	mixed	An associative array which contains the line of data (empty array if no line was found).
 	 *			If a field name was given, the value of this field (null if no line was found or if the field doesn't exist).
 	 * @throws	\Temma\Exceptions\Database	If something went wrong.
+	 * @throws	\PDOException	If the server returns an error (SQL error, connection lost during a transaction: see the
+	 *				class documentation).
 	 */
 	public function queryOne(string $sql, ?string $valueField=null, ?array $parameters=null) : mixed {
 		TµLog::log('Temma/Base', 'DEBUG', "SQL query: $sql");
@@ -475,36 +550,11 @@ class Sql extends \Temma\Base\Datasource {
 		$this->connect();
 		// execute waiting buffered requests
 		$this->execBufferedRequests();
-		// execute the query
-		if (!$parameters) {
-			// direct execution
-			$result = $this->_db->query($sql);
-			if ($result === false) {
-				$errStr = 'Database request error: ' . $this->getError();
-				TµLog::log('Temma/Base', 'ERROR', $errStr);
-				throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
-			}
-		} else {
-			// prepare the query
-			try {
-				$result = $this->_db->prepare($sql);
-			} catch (\PDOException $pe) {
-				TµLog::log('Temma/Base', 'ERROR', 'Database prepare error: ' . $pe->getMessage());
-				throw new TµDatabaseException($pe->getMessage(), TµDatabaseException::QUERY);
-			}
-			if ($result === false) {
-				$errStr = 'Database prepare error: ' . $this->getError();
-				TµLog::log('Temma/Base', 'ERROR', $errStr);
-				throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
-			}
-			// execute the query
-			if (!$result->execute($parameters)) {
-				$err = $result->errorCode();
-				throw new TµDatabaseException($err, TµDatabaseException::QUERY);
-			}
-		}
-		$line = $result->fetch(\PDO::FETCH_ASSOC);
-		$result = null;
+		// execute the query and fetch the line
+		$line = $this->_pdoCall(function(\PDO $db) use ($sql, $parameters) {
+			$result = $this->_executeQuery($db, $sql, $parameters);
+			return ($result->fetch(\PDO::FETCH_ASSOC));
+		});
 		$line = is_array($line) ? $line : [];
 		if ($valueField)
 			return ($line[$valueField] ?? null);
@@ -518,6 +568,8 @@ class Sql extends \Temma\Base\Datasource {
 	 * @param	?array	$parameters	(optional) Array of parameters.
 	 * @return	array	An array of associative arrays, or an array of values.
 	 * @throws	\Temma\Exceptions\Database	If something went wrong.
+	 * @throws	\PDOException	If the server returns an error (SQL error, connection lost during a transaction: see the
+	 *				class documentation).
 	 */
 	public function queryAll(string $sql, ?string $keyField=null, ?string $valueField=null, ?array $parameters=null) : array {
 		TµLog::log('Temma/Base', 'DEBUG', "SQL query: $sql");
@@ -526,35 +578,11 @@ class Sql extends \Temma\Base\Datasource {
 		$this->connect();
 		// execute waiting buffered requests
 		$this->execBufferedRequests();
-		// execute the query
-		if (!$parameters) {
-			$result = $this->_db->query($sql);
-			if ($result === false) {
-				$errStr = 'Database request error: ' . $this->getError();
-				TµLog::log('Temma/Base', 'ERROR', $errStr);
-				throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
-			}
-		} else {
-			// prepare the query
-			try {
-				$result = $this->_db->prepare($sql);
-			} catch (\PDOException $pe) {
-				TµLog::log('Temma/Base', 'ERROR', 'Database prepare error: ' . $pe->getMessage());
-				throw new TµDatabaseException($pe->getMessage(), TµDatabaseException::QUERY);
-			}
-			if ($result === false) {
-				$errStr = 'Database prepare error: ' . $this->getError();
-				TµLog::log('Temma/Base', 'ERROR', $errStr);
-				throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
-			}
-			// execute the query
-			if (!$result->execute($parameters)) {
-				$err = $result->errorCode();
-				throw new TµDatabaseException($err, TµDatabaseException::QUERY);
-			}
-		}
-		$lines = $result->fetchAll(\PDO::FETCH_ASSOC);
-		$result = null;
+		// execute the query and fetch the lines
+		$lines = $this->_pdoCall(function(\PDO $db) use ($sql, $parameters) {
+			$result = $this->_executeQuery($db, $sql, $parameters);
+			return ($result->fetchAll(\PDO::FETCH_ASSOC));
+		});
 		if ($keyField || $valueField)
 			$lines = array_column($lines, $valueField, $keyField);
 		return ($lines);
@@ -579,25 +607,49 @@ class Sql extends \Temma\Base\Datasource {
 		return ((int)$this->_db->lastInsertId());
 	}
 	/**
-	 * Execute all waiting buffered requests.
+	 * Execute all waiting buffered requests, in the order they were added.
+	 * Each request is removed from the list just before its execution: if a request fails, it is not executed again
+	 * later (it may have been executed by the server, if the connection was lost during its execution), but the
+	 * following requests stay in the list and are executed at the next call. If no connection is open yet and the
+	 * connection can't be opened, all the requests stay in the list (if a connection was already opened and the server
+	 * can't be reached, the first request is removed from the list). If a request fails during a transaction,
+	 * all the requests of the list are removed (they belong to the failed transaction).
 	 * @return	int	The number of modified lines of the last buffered request.
 	 * @throws	\Temma\Exceptions\Database	If something went wrong.
+	 * @throws	\PDOException	If the server returns an error (SQL error, connection lost during a transaction: see the
+	 *				class documentation).
 	 */
 	public function execBufferedRequests() : int {
 		$lineCount = 0;
-		// empty the list before executing the requests: if a request fails, it must not
-		// stay in the list and be replayed by every subsequent call
-		$requests = $this->_bufferedRequests;
-		$this->_bufferedRequests = [];
-		foreach ($requests as $request) {
-			$lineCount = $this->_db->exec($request);
-			if ($lineCount === false) {
-				$errStr = 'Database request error: ' . $this->getError();
-				TµLog::log('Temma/Base', 'ERROR', $errStr);
-				throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
+		while ($this->_bufferedRequests) {
+			// the connection is opened before the request is taken out of the list
+			$this->connect();
+			$inTransaction = $this->inTransaction();
+			$request = array_shift($this->_bufferedRequests);
+			try {
+				$lineCount = $this->_pdoCall(fn(\PDO $db) => $db->exec($request));
+				if ($lineCount === false) {
+					$errStr = 'Database request error: ' . $this->getError();
+					TµLog::log('Temma/Base', 'ERROR', $errStr);
+					throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
+				}
+			} catch (\Throwable $t) {
+				// during a transaction, the following requests belong to the failed transaction: they are removed
+				if ($inTransaction)
+					$this->_bufferedRequests = [];
+				throw $t;
 			}
 		}
 		return ($lineCount);
+	}
+	/**
+	 * Remove all waiting buffered requests, without executing them.
+	 * @return	int	The number of removed requests.
+	 */
+	public function clearBufferedRequests() : int {
+		$count = count($this->_bufferedRequests);
+		$this->_bufferedRequests = [];
+		return ($count);
 	}
 
 	/* ********** ARRAY-LIKE REQUESTS ********** */
@@ -841,6 +893,83 @@ class Sql extends \Temma\Base\Datasource {
 
 	/* ********** PRIVATE METHODS ********** */
 	/**
+	 * Execute a function which uses the PDO connection (opened if needed), and manage the loss of the connection to the
+	 * server: outside of a transaction, a new connection is opened and the function is executed again (once); inside a
+	 * transaction, the exception is thrown and the connection is kept, so the next requests fail too (instead of being
+	 * executed outside of the lost transaction) until rollback() is called.
+	 * @param	callable	$function	Function which receives the PDO object as parameter.
+	 * @return	mixed	The value returned by the function.
+	 * @throws	\PDOException	If an error occurred.
+	 * @throws	\Temma\Exceptions\Database	If the function threw it, or if the reconnection failed.
+	 */
+	private function _pdoCall(callable $function) : mixed {
+		$this->connect();
+		$inTransaction = $this->_db->inTransaction();
+		try {
+			return ($function($this->_db));
+		} catch (\PDOException $pe) {
+			if (!self::_isConnectionLost($pe))
+				throw $pe;
+			if ($inTransaction) {
+				TµLog::log('Temma/Base', 'WARN', 'Connection to the database lost during a transaction: ' . $pe->getMessage());
+				throw $pe;
+			}
+			TµLog::log('Temma/Base', 'WARN', 'Connection to the database lost, reconnection: ' . $pe->getMessage());
+			$this->reconnect();
+			return ($function($this->_db));
+		}
+	}
+	/**
+	 * Prepare a request.
+	 * @param	\PDO	$db	The PDO connection.
+	 * @param	string	$sql	The SQL request.
+	 * @return	\PDOStatement	The prepared statement.
+	 * @throws	\Temma\Exceptions\Database	If the request can't be prepared.
+	 * @throws	\PDOException	If the connection to the server was lost.
+	 */
+	private function _prepareStatement(\PDO $db, string $sql) : \PDOStatement {
+		try {
+			$statement = $db->prepare($sql);
+		} catch (\PDOException $pe) {
+			if (self::_isConnectionLost($pe))
+				throw $pe;
+			TµLog::log('Temma/Base', 'ERROR', 'Database prepare error: ' . $pe->getMessage());
+			throw new TµDatabaseException($pe->getMessage(), TµDatabaseException::QUERY);
+		}
+		if ($statement === false) {
+			$errStr = 'Database prepare error: ' . $this->getError();
+			TµLog::log('Temma/Base', 'ERROR', $errStr);
+			throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
+		}
+		return ($statement);
+	}
+	/**
+	 * Execute a query (directly, or prepared if it has parameters).
+	 * @param	\PDO	$db		The PDO connection.
+	 * @param	string	$sql		The SQL request.
+	 * @param	?array	$parameters	Parameters of the request.
+	 * @return	\PDOStatement	The statement, whose results can be fetched.
+	 * @throws	\Temma\Exceptions\Database	If something went wrong.
+	 * @throws	\PDOException	If an error occurred during the execution.
+	 */
+	private function _executeQuery(\PDO $db, string $sql, ?array $parameters) : \PDOStatement {
+		if (!$parameters) {
+			$result = $db->query($sql);
+			if ($result === false) {
+				$errStr = 'Database request error: ' . $this->getError();
+				TµLog::log('Temma/Base', 'ERROR', $errStr);
+				throw new TµDatabaseException($errStr, TµDatabaseException::QUERY);
+			}
+			return ($result);
+		}
+		$result = $this->_prepareStatement($db, $sql);
+		if (!$result->execute($parameters)) {
+			$err = $result->errorCode();
+			throw new TµDatabaseException($err, TµDatabaseException::QUERY);
+		}
+		return ($result);
+	}
+	/**
 	 * Tell if the database is SQLite.
 	 * @return	bool	True for SQLite.
 	 */
@@ -892,4 +1021,15 @@ class Sql extends \Temma\Base\Datasource {
 			return ("$sql ON CONFLICT ($keyField) DO UPDATE SET data = EXCLUDED.data");
 		throw new \Temma\Exceptions\Database("The key-value mode is not supported with the '{$this->_type}' database type.", \Temma\Exceptions\Database::FUNDAMENTAL);
 	}
+
+	/* ********** PRIVATE STATIC METHODS ********** */
+	/**
+	 * Tell if an exception was raised because the connection to the server was lost (MySQL).
+	 * @param	\PDOException	$exception	The exception.
+	 * @return	bool	True if the connection was lost.
+	 */
+	static private function _isConnectionLost(\PDOException $exception) : bool {
+		return (in_array($exception->errorInfo[1] ?? null, [self::MYSQL_SERVER_GONE, self::MYSQL_SERVER_LOST], true));
+	}
 }
+

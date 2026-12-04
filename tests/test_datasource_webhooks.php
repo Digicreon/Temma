@@ -7,6 +7,7 @@
  * - Google Chat: payload of simple text messages and of rich messages (cards with header, pictogram and sections);
  *   messages without sections (text only, or header only) are accepted; invalid messages are rejected;
  * - Slack and Discord: payload of the messages;
+ * - Google Chat, Slack and Discord: the UTF-8 characters of the JSON payload are not escaped;
  * - Pushover: the emergency priority sends the "retry" and "expire" parameters required by the API;
  * - disabled data sources send nothing and throw no exception (mSet() and mWrite() included).
  */
@@ -28,12 +29,12 @@ set_error_handler(function(int $errno, string $errstr, string $errfile, int $err
 $serverPath = sys_get_temp_dir() . '/temma-webhooks-test-' . getmypid();
 mkdir($serverPath, 0755, true);
 define('REQUEST_LOG', "$serverPath/requests.log");
-// each request is appended to the log file (path, JSON body or POST parameters); the response depends on the path
+// each request is appended to the log file (path, raw body, JSON body or POST parameters); the response depends on the path
 file_put_contents("$serverPath/router.php", <<<'EOT'
 	<?php
 	$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 	$body = file_get_contents('php://input');
-	$request = ['path' => $path, 'json' => json_decode($body, true), 'post' => $_POST];
+	$request = ['path' => $path, 'raw' => $body, 'json' => json_decode($body, true), 'post' => $_POST];
 	file_put_contents(__DIR__ . '/requests.log', json_encode($request) . "\n", FILE_APPEND | LOCK_EX);
 	[$code, $type, $response] = match ($path) {
 		'/googlechat'       => [200, 'application/json', json_encode(['name' => 'spaces/x/messages/y'])],
@@ -111,7 +112,7 @@ function exception(callable $function) : ?\Throwable {
 }
 /**
  * Returns the requests received by the fake server since the last call, and clears the list.
- * @return	array	List of requests (associative arrays with the keys 'path', 'json' and 'post').
+ * @return	array	List of requests (associative arrays with the keys 'path', 'raw', 'json' and 'post').
  */
 function requests() : array {
 	if (!file_exists(REQUEST_LOG))
@@ -211,6 +212,15 @@ check('Discord: text message', function() {
 	$result = (new \Temma\Datasources\Discord(BASE_URL . '/discord'))->write('', 'Hello');
 	return ($result === true && (requests()[0]['json'] ?? null) === ['content' => 'Hello']);
 });
+check('Google Chat, Slack and Discord: the UTF-8 characters of the messages are not escaped', function() use ($gchat) {
+	requests();
+	$gchat->set('', 'été 😀');
+	(new \Temma\Datasources\Slack(BASE_URL . '/slack'))->set('', 'été 😀');
+	(new \Temma\Datasources\Discord(BASE_URL . '/discord'))->write('', 'été 😀');
+	$requests = requests();
+	return ((count($requests) === 3) && (count(array_filter($requests, fn($request) => str_contains($request['raw'], 'été 😀'))) === 3) &&
+	        ($requests[0]['json'] === ['text' => 'été 😀']) && ($requests[2]['json'] === ['content' => 'été 😀']));
+});
 
 /* ********** PUSHOVER ********** */
 print("\n" . TµAnsi::bold("Pushover\n"));
@@ -261,3 +271,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

@@ -105,7 +105,7 @@ class Discord extends \Temma\Base\Datasource {
 		else
 			throw new \Temma\Exceptions\Database("Bad Discord message parameter.", \Temma\Exceptions\Database::FUNDAMENTAL);
 		// send the message
-		$json = json_encode($data);
+		$json = json_encode($data, JSON_UNESCAPED_UNICODE);
 		$curl = curl_init($this->_webhook);
 		curl_setopt($curl, CURLOPT_CUSTOMREQUEST, 'POST');
 		curl_setopt($curl, CURLOPT_POST, true);

@@ -4,7 +4,7 @@
 /**
  * Validation script for the JSON view.
  * Creates a response object filled with template variables, processes it with the JSON view
- * (init() and sendBody()) and checks the generated JSON stream.
+ * (init() and sendBody()) and checks the generated JSON stream (UTF-8 characters not escaped, indented in debug mode).
  */
 
 require_once(__DIR__ . '/../lib/Temma/Base/Autoload.php');
@@ -86,6 +86,10 @@ $result = renderStream(['json' => []]);
 check("an empty 'json' variable is sent as an empty list", $result === '[]');
 $result = renderStream(['@output' => []]);
 check("an empty '@output' variable is sent as an empty list", $result === '[]');
+$result = renderStream(['json' => ['text' => 'été 😀']]);
+check("UTF-8 characters are not escaped", $result === '{"text":"été 😀"}');
+$result = renderStream(['json' => ['text' => 'été'], 'jsonDebug' => true]);
+check("with the 'jsonDebug' variable, the output is indented (UTF-8 characters still not escaped)", $result === "{\n    \"text\": \"été\"\n}");
 
 print("\n" . TµAnsi::bold("Keys starting with underscores\n"));
 $underscoreData = ['_private' => 1, '__flash' => 2, '___triple' => 3, 'name' => 4];

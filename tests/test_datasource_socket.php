@@ -10,7 +10,7 @@
  * - read() returns the data received before the peer closed the connection, doesn't stop on a "0" chunk,
  *   and returns null when it times out;
  * - get() returns the lines, including a last line "0" (without line feed);
- * - set() and mSet() send "falsy" values (0, "0", false, ""), but not null values;
+ * - set() and mSet() send "falsy" values (0, "0", false, ""), but not null values, and don't escape the UTF-8 characters;
  * - mWrite() ignores null values (the connection is not closed) and rejects values which are not strings or numbers;
  * - write() sends all the data, even after a non-blocking read (this test needs the pcntl extension, it is skipped otherwise).
  */
@@ -199,6 +199,15 @@ check('set() and mSet() send falsy values, not null', function() {
 	return (($results === [true, true, true, true, false]) && $written === 2 &&
 	        ($received === "0\r\n0\r\nfalse\r\n\r\n0\r\n{\"a\":1}\r\n"));
 });
+check("set() and mSet() don't escape the UTF-8 characters", function() {
+	[$sock, $peer] = connection();
+	$sock->set('', ['text' => 'été 😀']);
+	$sock->mSet([['text' => 'été 😀']]);
+	$sock->disconnect();
+	$received = stream_get_contents($peer);
+	fclose($peer);
+	return ($received === "{\"text\":\"été 😀\"}\r\n{\"text\":\"été 😀\"}\r\n");
+});
 check('mWrite() ignores null values, without closing the connection', function() {
 	[$sock, $peer] = connection();
 	$written = $sock->mWrite(['first', null, 2, 'last']);
@@ -252,3 +261,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

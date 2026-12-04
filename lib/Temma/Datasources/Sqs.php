@@ -18,7 +18,7 @@ if (!class_exists('\Aws\Sqs\SqsClient'))
 /**
  * Amazon SQS management object.
  *
- * This object is used to read and write messages from AWS SQS.
+ * This object is used to read and write messages from AWS SQS. Only standard queues are supported (not FIFO queues).
  *
  * To use it, you must copy the "aws.phar" file in the "lib" directory:
  * <tt>wget -O lib/aws.phar https://docs.aws.amazon.com/aws-sdk-php/v3/download/aws.phar</tt>
@@ -39,7 +39,7 @@ if (!class_exists('\Aws\Sqs\SqsClient'))
  * // read a message (null if no message is available)
  * $message = $sqs[''];
  * $message = $sqs->get('');
- * // $message is an associative array with the keys "id" and "data"
+ * // $message is an associative array with the keys "id", "data" and "receiveCount"
  *
  * // read a message, waiting up to 10 seconds (long polling, 20 seconds at most)
  * $message = $sqs->get('', null, 10);
@@ -53,11 +53,24 @@ if (!class_exists('\Aws\Sqs\SqsClient'))
  * // send several messages (null values are ignored)
  * $sqs->mSet([$data1, $data2]);
  * $sqs->mWrite(['raw message 1', 'raw message 2']);
+ *
+ * // deliver again a received message in 60 seconds (visibility timeout, 12 hours at most)
+ * $sqs->changeVisibility('MESSAGE_ID', 60);
+ *
+ * // approximate number of waiting, in-flight and delayed messages
+ * $stats = $sqs->stats();
  * </code>
  */
 class Sqs extends \Temma\Base\Datasource {
 	/** Constant: Maximum long polling wait duration accepted by SQS, in seconds. */
 	const MAX_WAIT_POLLING = 20;
+	/** Constant: Maximum visibility timeout of a message, in seconds (12 hours). */
+	const MAX_VISIBILITY_TIMEOUT = 43200;
+	/**
+	 * Constant: Safety margin, in seconds, kept when the visibility timeout is limited by the maximum (the maximum is
+	 * counted from the reception of the message).
+	 */
+	const VISIBILITY_TIMEOUT_MARGIN = 60;
 	/** Constant: Connection timeout of the HTTP requests, in seconds. */
 	const CONNECT_TIMEOUT = 10;
 	/** Constant: Timeout of the HTTP requests, in seconds (must be greater than the maximum long polling wait duration). */
@@ -163,7 +176,7 @@ class Sqs extends \Temma\Base\Datasource {
 			]);
 		} catch (\Exception $e) {
 			TµLog::log('Temma/Base', 'INFO', "Unable to get AWS SQS queue attributes. Queue='{$this->_url}'.");
-			throw new \Temma\Exceptions\Database('Unable to get SQS queue attributes.', \Temma\Exceptions\Database::QUERY, $e);
+			throw new \Temma\Exceptions\Database('Unable to get SQS queue attributes: ' . $e->getMessage(), \Temma\Exceptions\Database::QUERY, $e);
 		}
 		return ((int)($res['Attributes']['ApproximateNumberOfMessages'] ?? 0));
 	}
@@ -179,12 +192,7 @@ class Sqs extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return;
 		$this->connect();
-		$idParts = json_decode($id, true);
-		$handle = is_array($idParts) ? ($idParts[1] ?? null) : null;
-		if (!is_string($handle) || $handle === '') {
-			TµLog::log('Temma/Base', 'INFO', "Bad identifier for SQS message ('$id').");
-			throw new \Temma\Exceptions\Database("Bad identifier for SQS message ('$id').", \Temma\Exceptions\Database::QUERY);
-		}
+		$handle = self::_getReceiptHandle($id);
 		try {
 			$this->_sqsClient->deleteMessage([
 				'QueueUrl'      => $this->_url,
@@ -194,6 +202,88 @@ class Sqs extends \Temma\Base\Datasource {
 			TµLog::log('Temma/Base', 'INFO', "Unable to remove an AWS SQS message. Queue='{$this->_url}'.");
 			throw $e;
 		}
+	}
+	/**
+	 * Change the visibility timeout of a received message: it will be delivered again when this timeout is reached
+	 * (unless it is deleted before). Useful to process again a message whose processing has failed, after a while.
+	 * @param	string	$id		Message identifier, as returned by read() or get().
+	 * @param	int	$timeout	Number of seconds before the message is delivered again, counted from now
+	 *					(0 for immediately). SQS limits the visibility timeout to 12 hours after the
+	 *					reception of the message: the timeout is reduced if needed (with a margin of
+	 *					one minute). If the message was received more than 12 hours minus this margin
+	 *					ago, nothing is done.
+	 * @return	?int	The applied visibility timeout, in seconds (0 if the data source is disabled), or null if nothing
+	 *			was done (message received more than 12 hours minus one minute ago).
+	 * @throws	\Temma\Exceptions\Database	If the identifier is not valid.
+	 * @throws	\Exception	If the visibility timeout couldn't be changed (exception of the AWS SDK, for instance
+	 *				"MessageNotInflight" if the visibility timeout of the message has expired).
+	 */
+	public function changeVisibility(string $id, int $timeout) : ?int {
+		if (!$this->_enabled)
+			return (0);
+		$this->connect();
+		$handle = self::_getReceiptHandle($id);
+		// the maximum is counted from the reception of the message (its date is in the identifier; if it is not
+		// available, the message is considered as just received)
+		$receptionTime = json_decode($id, true)[2] ?? null;
+		$elapsed = is_int($receptionTime) ? max(0, (time() - $receptionTime)) : 0;
+		$maximum = self::MAX_VISIBILITY_TIMEOUT - $elapsed - self::VISIBILITY_TIMEOUT_MARGIN;
+		// the message was received more than 12 hours ago: its receipt handle is not valid anymore, the message will be
+		// delivered again at the end of its current visibility timeout
+		if ($maximum <= 0)
+			return (null);
+		$timeout = max(0, min($timeout, $maximum));
+		try {
+			$this->_sqsClient->changeMessageVisibility([
+				'QueueUrl'          => $this->_url,
+				'ReceiptHandle'     => $handle,
+				'VisibilityTimeout' => $timeout,
+			]);
+		} catch (\Exception $e) {
+			TµLog::log('Temma/Base', 'INFO', "Unable to change the visibility timeout of an AWS SQS message. Queue='{$this->_url}'.");
+			throw $e;
+		}
+		return ($timeout);
+	}
+	/**
+	 * Return the long polling wait duration defined in the DSN.
+	 * A duration greater than 0 activates the long polling: a reception waits up to this duration for messages (for
+	 * instance, an Asynk worker waits for the next task instead of sleeping between two loops). With 0, the reception
+	 * returns immediately (short polling).
+	 * @return	?int	The duration in seconds (0 to 20), or null if it is not defined (the setting of the queue is used).
+	 */
+	public function getWaitPolling() : ?int {
+		return ($this->_waitPolling);
+	}
+	/**
+	 * Return the approximate number of messages in each state.
+	 * @return	?array	An associative array with the keys "waiting" (messages available for retrieval), "inFlight"
+	 *			(messages received but not yet deleted, whose visibility timeout is not reached) and "delayed"
+	 *			(messages not yet available). Null if the data source is disabled.
+	 * @throws	\Temma\Exceptions\Database	If the queue attributes couldn't be fetched.
+	 */
+	public function stats() : ?array {
+		if (!$this->_enabled)
+			return (null);
+		$this->connect();
+		try {
+			$res = $this->_sqsClient->getQueueAttributes([
+				'QueueUrl'       => $this->_url,
+				'AttributeNames' => [
+					'ApproximateNumberOfMessages',
+					'ApproximateNumberOfMessagesNotVisible',
+					'ApproximateNumberOfMessagesDelayed',
+				],
+			]);
+		} catch (\Exception $e) {
+			TµLog::log('Temma/Base', 'INFO', "Unable to get AWS SQS queue attributes. Queue='{$this->_url}'.");
+			throw new \Temma\Exceptions\Database('Unable to get SQS queue attributes: ' . $e->getMessage(), \Temma\Exceptions\Database::QUERY, $e);
+		}
+		return ([
+			'waiting'  => (int)($res['Attributes']['ApproximateNumberOfMessages'] ?? 0),
+			'inFlight' => (int)($res['Attributes']['ApproximateNumberOfMessagesNotVisible'] ?? 0),
+			'delayed'  => (int)($res['Attributes']['ApproximateNumberOfMessagesDelayed'] ?? 0),
+		]);
 	}
 	/**
 	 * Remove all messages from an SQS queue.
@@ -220,8 +310,9 @@ class Sqs extends \Temma\Base\Datasource {
 	 * @param	mixed	$defaultOrCallback	(optional) Not used.
 	 * @param	mixed	$options		(optional) The number of seconds to wait for a message (long polling, 20 seconds at most).
 	 *						If it is not given (or zero), the wait duration given in the DSN is used.
-	 * @return	?array	An associative array with the keys "id" (temporary message identifier that can be used to delete the message)
-	 *			and "data" (raw message data), or null if there is no message (or if the datasource is disabled).
+	 * @return	?array	An associative array with the keys "id" (temporary message identifier that can be used to delete the message),
+	 *			"data" (raw message data) and "receiveCount" (number of times the message was received, this time
+	 *			included), or null if there is no message (or if the datasource is disabled).
 	 * @throws	\Exception	If the message couldn't be fetched (network error, bad credentials...).
 	 */
 	public function read(string $key, mixed $defaultOrCallback=null, mixed $options=null) : ?array {
@@ -231,8 +322,9 @@ class Sqs extends \Temma\Base\Datasource {
 		// fetch the message
 		try {
 			$params = [
-				'QueueUrl'            => $this->_url,
-				'MaxNumberOfMessages' => 1,
+				'QueueUrl'                    => $this->_url,
+				'MaxNumberOfMessages'         => 1,
+				'MessageSystemAttributeNames' => ['ApproximateReceiveCount'],
 			];
 			if (is_int($options) && $options)
 				$params['WaitTimeSeconds'] = self::_limitWaitPolling($options);
@@ -247,13 +339,16 @@ class Sqs extends \Temma\Base\Datasource {
 		$messages = $result->get('Messages');
 		if (!$messages)
 			return (null);
+		// the identifier contains the reception date (used to limit the visibility timeout)
 		$id = [
 			$messages[0]['MessageId'],
 			$messages[0]['ReceiptHandle'],
+			time(),
 		];
 		return ([
-			'id'   => json_encode($id),
-			'data' => $messages[0]['Body'],
+			'id'           => json_encode($id, JSON_UNESCAPED_UNICODE),
+			'data'         => $messages[0]['Body'],
+			'receiveCount' => (int)($messages[0]['Attributes']['ApproximateReceiveCount'] ?? 1),
 		]);
 	}
 	/**
@@ -363,8 +458,9 @@ class Sqs extends \Temma\Base\Datasource {
 	 * @param	mixed	$defaultOrCallback	(optional) Not used.
 	 * @param	mixed	$options		(optional) Number of seconds to wait for a message (long polling, 20 seconds at most).
 	 *						If it is not given (or zero), the wait duration given in the DSN is used.
-	 * @return	?array	An associative array with the keys "id" (temporary message identifier that can be used to delete the message)
-	 *			and "data" (JSON-decoded message data), or null if there is no message (or if the datasource is disabled).
+	 * @return	?array	An associative array with the keys "id" (temporary message identifier that can be used to delete the message),
+	 *			"data" (JSON-decoded message data) and "receiveCount" (number of times the message was received, this
+	 *			time included), or null if there is no message (or if the datasource is disabled).
 	 * @throws	\Exception	If the message couldn't be fetched (network error, bad credentials...).
 	 */
 	public function get(string $key, mixed $defaultOrCallback=null, mixed $options=null) : ?array {
@@ -390,6 +486,7 @@ class Sqs extends \Temma\Base\Datasource {
 	 * @param	mixed	$data		(optional) Message data. The data is deleted if the value is not given or if it is null.
 	 * @param	mixed	$options	(optional) Not used.
 	 * @return	?string	Message identifier (null if the message was removed or if the datasource is disabled).
+	 * @throws	\Temma\Exceptions\Database	If the data can't be JSON-encoded (no message is sent).
 	 * @throws	\Exception	If the message couldn't be sent or removed.
 	 */
 	public function set(string $id, mixed $data=null, mixed $options=null) : ?string {
@@ -399,20 +496,49 @@ class Sqs extends \Temma\Base\Datasource {
 			$this->remove($id);
 			return (null);
 		}
-		return ($this->write($id, json_encode($data), $options));
+		// (the UTF-8 characters are not escaped: the size of the message, limited by SQS, is the size of the text)
+		$json = self::_jsonEncode($data);
+		if ($json === false)
+			throw new \Temma\Exceptions\Database('Unable to JSON-encode the message: ' . json_last_error_msg(), \Temma\Exceptions\Database::QUERY);
+		return ($this->write($id, $json, $options));
 	}
 	/**
 	 * Add multiple messages in SQS. Each message is JSON-encoded.
 	 * @param	array	$data		List of message data. Null values are ignored (no message is removed).
 	 * @param	mixed	$options	(optional) Not used.
 	 * @return	int	The number of sent messages (0 if the datasource is disabled).
+	 * @throws	\Temma\Exceptions\Database	If a value can't be JSON-encoded (no message is sent).
 	 * @throws	\Exception	If a batch couldn't be sent (the previous batches have been sent).
 	 */
 	public function mSet(array $data, mixed $options=null) : int {
-		return (parent::mSet($data, $options));
+		if (!$this->_enabled)
+			return (0);
+		// null values are not encoded, so mWrite() ignores them
+		foreach ($data as $key => $value) {
+			if ($value === null)
+				continue;
+			if (($data[$key] = self::_jsonEncode($value)) === false)
+				throw new \Temma\Exceptions\Database('Unable to JSON-encode the message: ' . json_last_error_msg(), \Temma\Exceptions\Database::QUERY);
+		}
+		return ($this->mWrite($data, $options));
 	}
 
 	/* ********** PRIVATE METHODS ********** */
+	/**
+	 * Extract the receipt handle from a message identifier.
+	 * @param	string	$id	Message identifier, as returned by read() or get().
+	 * @return	string	The receipt handle.
+	 * @throws	\Temma\Exceptions\Database	If the identifier is not valid.
+	 */
+	static private function _getReceiptHandle(string $id) : string {
+		$idParts = json_decode($id, true);
+		$handle = is_array($idParts) ? ($idParts[1] ?? null) : null;
+		if (!is_string($handle) || ($handle === '')) {
+			TµLog::log('Temma/Base', 'INFO', "Bad identifier for SQS message ('$id').");
+			throw new \Temma\Exceptions\Database("Bad identifier for SQS message ('$id').", \Temma\Exceptions\Database::QUERY);
+		}
+		return ($handle);
+	}
 	/**
 	 * Limit a long polling wait duration to the range accepted by SQS (0 to 20 seconds).
 	 * @param	int	$waitPolling	Wait duration, in seconds.
@@ -422,3 +548,4 @@ class Sqs extends \Temma\Base\Datasource {
 		return (max(0, min($waitPolling, self::MAX_WAIT_POLLING)));
 	}
 }
+

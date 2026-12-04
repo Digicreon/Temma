@@ -327,7 +327,7 @@ class Dumper {
 			$type = 'float';
 		} else {
 			$type = 'string';
-			$data = json_encode($data);
+			$data = self::_jsonEncode($data);
 			$data = str_replace("\\n", ("\n" . str_repeat('    ', $this->_indentation)), $data);
 		}
 		return ("($type) $data\n");
@@ -347,7 +347,7 @@ class Dumper {
 			if (is_int($key)) {
 				$this->_arrayCounterStack[count($this->_arrayCounterStack) - 1] = $key + 1;
 			} else {
-				$key = json_encode($key);
+				$key = self::_jsonEncode($key);
 			}
 			$res .= $key . ' => ';
 		}
@@ -405,7 +405,7 @@ class Dumper {
 	public function _dumpAnsiScalar(mixed $data) : string {
 		$color = 'light-blue';
 		if (is_string($data)) {
-			$data = json_encode($data);
+			$data = self::_jsonEncode($data);
 			$data = str_replace("\\n", "\n" . str_repeat('    ', $this->_indentation) . ' ', $data);
 			$color = 'magenta';
 		}
@@ -430,7 +430,7 @@ class Dumper {
 			$this->_arrayCounterStack[count($this->_arrayCounterStack) - 1]++;
 		} else {
 			if (is_string($key)) {
-				$key = json_encode($key);
+				$key = self::_jsonEncode($key);
 				if (str_starts_with($key, '"') && str_ends_with($key, '"')) {
 					$res .= TµAnsi::color('yellow', '"') .
 						TµAnsi::color('magenta', mb_substr($key, 1, -1)) .
@@ -612,7 +612,7 @@ class Dumper {
 		return ("</table>");
 	}
 
-	/* ********** PRIVATE METHODS ********** */
+	/* ********** PROTECTED METHODS ********** */
 	/**
 	 * Add an element to the list of known elements.
 	 * @param	mixed	$data	The element to add.
@@ -629,6 +629,24 @@ class Dumper {
 			return (false);
 		$this->_known[$id] = true;
 		return (true);
+	}
+	/**
+	 * JSON-encode a string or a key displayed in a text or ANSI dump. The UTF-8 characters are not escaped, except the
+	 * line and paragraph separators (U+2028 and U+2029, always escaped by PHP), and the C1 control characters and the
+	 * formatting characters (bidirectional controls, zero-width characters...), which must not reach a terminal.
+	 * @param	mixed	$data	The data to encode.
+	 * @return	false|string	The JSON string, or false if the data can't be encoded (invalid UTF-8 characters...).
+	 */
+	static protected function _jsonEncode(mixed $data) : false|string {
+		$json = json_encode($data, JSON_UNESCAPED_UNICODE);
+		if ($json === false)
+			return (false);
+		// the control and formatting characters are replaced by their escaped form
+		return ((string)preg_replace_callback('/[\x{80}-\x{9F}\p{Cf}]/u', function(array $matches) : string {
+			// json_encode() is called without the JSON_UNESCAPED_UNICODE option on purpose (unlike everywhere else
+			// in the framework): it gives the escaped form of the character ("\u009b"...)
+			return (trim(json_encode($matches[0]), '"'));
+		}, $json));
 	}
 }
 

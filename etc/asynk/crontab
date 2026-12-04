@@ -1,6 +1,17 @@
 # Temma Asynk processing using crontab
 # New tasks are processed every minute.
 
-# adapt the path to your projet's root
-* * * * *	root	cd /path/to/project; bin/comma '\Temma\Cli\Asynk\Worker' crontab
+# adapt the path to your project's root, and the user (not root) which executes the tasks;
+# the messages are written in the log file of the project, and on the error output (sent by email by cron)
+* * * * *	www-data	cd /path/to/project && bin/comma '\Temma\Cli\Asynk\Worker' crontab
+# if an execution lasts more than one minute, another one starts in parallel; to limit the number of simultaneous
+# executions to one, use this line instead (the lock file is in the "tmp" directory of the project):
+#* * * * *	www-data	cd /path/to/project && flock -n tmp/asynk-worker.lock bin/comma '\Temma\Cli\Asynk\Worker' crontab
 
+# MySQL and Redis storages only (recommended with MySQL, mandatory with Redis; on one server only): every hour, recover
+# the tasks whose processing started (or which were touched) more than 2 hours ago (crashed workers):
+# they are put back in the queue, or (if retries are enabled) a new attempt is planned or they are put aside;
+# with a Redis storage, the lists are also repaired after a crash or a concurrent management operation;
+# the duration must be greater than the longest processing duration of a task (or than the longest duration between
+# two calls to touch(), 2 minutes at least; see the documentation)
+#0 * * * *	www-data	cd /path/to/project && bin/comma AsynkManager/recover --minutes=120 > /dev/null

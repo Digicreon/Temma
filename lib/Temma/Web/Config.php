@@ -228,7 +228,8 @@ class Config {
 			$logPath = self::LOG_DIR . '/' . self::LOG_FILE;
 		else if (is_string($ini['application']['logFile']) && !empty($ini['application']['logFile']))
 			$logPath = $ini['application']['logFile'];
-		if ($logPath && $logPath[0] != '/')
+		// relative path (output streams like "php://stderr" are not modified)
+		if ($logPath && ($logPath[0] != '/') && !str_starts_with($logPath, 'php://'))
 			$logPath = $this->_appPath . '/' . $logPath;
 		$this->_logPath = $logPath;
 

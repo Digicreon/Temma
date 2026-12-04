@@ -1,11 +1,22 @@
 service temma_asynk
 {
 	type		= UNLISTED
-	user		= sysop
+	# user which executes the tasks (the same as the crontab, never root)
+	user		= www-data
 	wait		= no
 	port		= 11137
 	server		= /path/to/project/bin/comma
-	server_args	= nostderr '\Temma\Cli\Asynk\Inetd'
+	server_args	= nostderr \Temma\Cli\Asynk\Inetd
 	protocol	= tcp
 	socket_type	= stream
+	# (recommended) restrict the access to the port (address of the web servers which create the tasks)
+	#only_from	= 127.0.0.1
+	#bind		= 127.0.0.1
+	# (recommended) limit the number of simultaneous processes (in total, and for each client address)
+	#instances	= 50
+	#per_source	= 20
+	# by default, xinetd accepts 50 connections per second, then disables the service during 10 seconds (the tasks are
+	# then processed by the crontab); if many tasks may be created at the same time, increase this limit (here: 200
+	# connections per second, service disabled during 5 seconds)
+	#cps		= 200 5
 }

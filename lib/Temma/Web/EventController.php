@@ -51,7 +51,7 @@ class EventController extends Controller {
 	 */
 	protected function _ping() : void {
 		print("event: ping\r\n");
-		print("data: " . json_encode(['time' => date(DATE_ISO8601)]) . "\r\n");
+		print("data: " . json_encode(['time' => date(DATE_ISO8601)], JSON_UNESCAPED_UNICODE) . "\r\n");
 		print("\r\n");
 	}
 
@@ -74,7 +74,7 @@ class EventController extends Controller {
 		}
 		// send the event
 		print("event: $name\r\n");
-		print("data: " . json_encode($value, JSON_THROW_ON_ERROR) . "\r\n");
+		print("data: " . json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE) . "\r\n");
 		print("\r\n");
 		ob_flush();
 		flush();

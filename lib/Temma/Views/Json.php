@@ -52,8 +52,8 @@ class Json extends \Temma\Web\View {
 	}
 	/** Write body. */
 	public function sendBody() : void {
-		$option = $this->_debug ? JSON_PRETTY_PRINT : 0;
-		print(json_encode($this->_data, $option));
+		$options = JSON_UNESCAPED_UNICODE | ($this->_debug ? JSON_PRETTY_PRINT : 0);
+		print(json_encode($this->_data, $options));
 	}
 }
 

@@ -66,7 +66,6 @@ class Ansi {
 		'white'       => '15',
 		'black'       => '16',
 	];
-
 	/** Defined styles. */
 	static protected array $_styles = [
 		// title 1
@@ -330,128 +329,177 @@ class Ansi {
 	static protected bool $_progressPercentage = true;
 	/** Progress bar width (1 for full width, 2 for half width, 3 for third width, 4 for fourth width). */
 	static protected int $_progressWidth = 1;
+	/** True while a progress bar is displayed (started and not ended). */
+	static protected bool $_progressRunning = false;
+	/** True if the shutdown function which displays the cursor again was registered. */
+	static protected bool $_progressShutdownRegistered = false;
 
 	/* ********** BASIC TEXT FUNCTIONS ********** */
 	/**
-	 * Returns the length of a string, counting only printable UTF-8 characters.
-	 * Tabs are counted for 8 characters.
+	 * Returns the length of a string, counting only printable UTF-8 characters: ANSI control sequences (CSI and OSC
+	 * sequences), C0 control characters (except tabs) and DEL count for 0, tabs for 8, the other characters for 1
+	 * (no-break spaces, C1 control characters and invalid UTF-8 characters included).
 	 * @param	?string	$string	Input string.
 	 * @return	int	The string length.
 	 */
 	static public function strlen(?string $string) : int {
+		$string = mb_scrub($string ?? '', 'UTF-8');
+		$length = mb_strlen($string, 'ascii');
 		$res = 0;
-		while ($string) {
-			// search for ANSI control sequence
-			if (preg_match("/e\\[[0-9;]*m/", $string, $matches)) {
-				$string = mb_substr($string, mb_strlen($matches[0]));
+		$i = 0;
+		while ($i < $length) {
+			$byte = ord($string[$i]);
+			// ANSI control sequence: not counted
+			if ($byte == 0x1B && ($sequenceLength = self::_sequenceLength($string, $i))) {
+				$i += $sequenceLength;
 				continue;
 			}
-			$char = mb_substr($string, 0, 1);
-			$string = mb_substr($string, 1);
-			// search tabs
-			if ($char == "\t") {
-				$res += 8;
+			// single-byte character: tab (8 columns), C0 control character or DEL (not counted), other character
+			if ($byte < 0x80) {
+				$res += ($byte == 0x09) ? 8 : (($byte < 0x20 || $byte == 0x7F) ? 0 : 1);
+				$i++;
 				continue;
 			}
-			// search for non printable character
-			if (preg_match('/[\x00-\x1F\x7F\xA0]/u', $char))
-				continue;
+			// multibyte character (its length is given by its first byte)
 			$res++;
+			$i += ($byte < 0xE0) ? 2 : (($byte < 0xF0) ? 3 : 4);
 		}
 		return ($res);
 	}
 	/**
-	 * Wordwrap function that uses only printable characters.
+	 * Wordwrap function that uses only printable characters: ANSI control sequences (CSI and OSC), C0 control characters
+	 * (except tabs and line feeds) and DEL are kept, but not counted (see strlen()); invalid UTF-8 characters are
+	 * replaced by "?". Each line of the text is wrapped separately; its words are put on a line while they fit (with the
+	 * blanks which separate them), and the words longer than the width are split.
+	 * - The blanks at which a line is wrapped are removed: a wrapped line neither ends nor starts with blanks, and no
+	 *   line without printable characters is produced (such a line only comes from the text itself).
+	 * - The control sequences are never removed: those placed among the blanks removed at an automatic line break
+	 *   are kept at the beginning of the next line, with the following word.
+	 * - The leading blanks of a line are kept if its first word fits after them, and its trailing blanks if they fit
+	 *   after its last word; otherwise, they are removed. The blanks of a line without word are kept while they fit.
+	 * The text is read once, token by token (words and separators are put on the lines as soon as they end): only the
+	 * current word and the result are kept in memory.
 	 * @param	?string	$string	Text to wrap.
-	 * @param	int	$width	Maximum number of characters per line.
+	 * @param	int	$width	Maximum number of characters per line (1 at least).
 	 * @return	string	The wrapped text.
 	 */
 	static public function wordwrap(?string $string, int $width) : string {
-		$res = '';
+		$width = max(1, $width);
+		$string = mb_scrub($string ?? '', 'UTF-8');
+		$length = mb_strlen($string, 'ascii');
+		// lines already produced, current line and its width
+		$res = [];
 		$line = '';
-		$lineLen = 0;
-		$word = '';
-		$wordLen = 0;
-		while ($string) {
-			// search for ANSI control sequence
-			if (preg_match("/e\\[[0-9;]*m/", $string, $matches)) {
-				$line .= $matches[0];
-				$string = mb_substr($string, mb_strlen($matches[0]));
-				continue;
+		$lineWidth = 0;
+		// true when the current line contains a word
+		$hasWord = false;
+		// separator waiting for the next word
+		$separator = null;
+		// placement of a segment: a separator waits for the next word, a word is put on the line
+		$place = function(array $segment) use (&$res, &$line, &$lineWidth, &$hasWord, &$separator, $width) : void {
+			if (!$segment['word']) {
+				$separator = $segment;
+				return;
 			}
-			$char = mb_substr($string, 0, 1);
-			$string = mb_substr($string, 1);
-			// search for non printable character
-			if (!ctype_space($char) && preg_match('/[\x00-\x1F\x7F\xA0]/u', $char)) {
-				$line .= $char;
-				$string = mb_substr($string, 1);
-				continue;
+			$separatorWidth = $separator['width'] ?? 0;
+			if (($lineWidth + $separatorWidth + $segment['width']) <= $width) {
+				// the separator and the word fit on the line
+				$line .= ($separator['text'] ?? '') . $segment['text'];
+				$lineWidth += $separatorWidth + $segment['width'];
+				$hasWord = true;
+				$separator = null;
+				return;
 			}
-			// character management
-			if (!ctype_space($char)) {
-				$word .= $char;
-				$wordLen++;
-			} else {
-				while ($wordLen >= $width) {
-					$res .= $line . "\n";
-					$res .= mb_substr($word, 0, $width) . "\n";
-					$word = mb_substr($word, $width);
-					$wordLen -= $width;
-					$line = '';
-					$lineLen = 0;
-				}
-				$charSize = ($char == ' ') ? 1 :
-				            (($char == "\t") ? 8 : 0);
-				if (($lineLen + $wordLen + $charSize) >= ($width + 1)) {
-					$res .= $line . "\n";
-					$line = $word;
-					$lineLen = $wordLen;
-					$word = '';
-					$wordLen = 0;
-				}
-				if ($word) {
-					$line .= $word;
-					$lineLen += $wordLen;
-					$word = '';
-					$wordLen = 0;
-				}
-				if ($char == "\n") {
-					$res .= $line . "\n";
-					$line = '';
-					$lineLen = 0;
-				} else {
-					$line .= $char;
-					$lineLen += $charSize;
-				}
-			}
-			// size management
-			if ($lineLen >= $width) {
-				$res .= $line . "\n";
+			// the word doesn't fit: automatic line break (if the line contains a word; otherwise, the leading blanks
+			// are removed); the blanks of the separator are removed, but not its control sequences
+			if ($hasWord) {
+				$res[] = $line;
 				$line = '';
-				$lineLen = 0;
+				$lineWidth = 0;
 			}
-		}
-		// last processing
-		while ($wordLen >= $width) {
-			$res .= $line . "\n";
-			$res .= mb_substr($word, 0, $width) . "\n";
-			$word = mb_substr($word, $width);
-			$wordLen -= $width;
+			$line .= $separator['control'] ?? '';
+			$separator = null;
+			// the word is put on the line, and split if it is longer than the width
+			$wordLength = mb_strlen($segment['text'], 'ascii');
+			for ($i = 0; $i < $wordLength; $i += mb_strlen($token, 'ascii')) {
+				$token = self::_token($segment['text'], $i, $tokenWidth);
+				if (($lineWidth + $tokenWidth) > $width) {
+					$res[] = $line;
+					$line = '';
+					$lineWidth = 0;
+				}
+				$line .= $token;
+				$lineWidth += $tokenWidth;
+			}
+			$hasWord = true;
+		};
+		// end of a line of the text: trailing separator (its blanks are kept if they all fit, its control sequences
+		// are always kept; line without word: its blanks are kept while they fit)
+		$endLine = function() use (&$res, &$line, &$lineWidth, &$hasWord, &$separator, $width) : void {
+			if ($separator && $hasWord) {
+				$line .= (($lineWidth + $separator['width']) <= $width) ? $separator['text'] : $separator['control'];
+			} else if ($separator) {
+				$full = false;
+				$separatorLength = mb_strlen($separator['text'], 'ascii');
+				for ($i = 0; $i < $separatorLength; $i += mb_strlen($token, 'ascii')) {
+					$token = self::_token($separator['text'], $i, $tokenWidth);
+					$full = $full || (($lineWidth + $tokenWidth) > $width);
+					if ($tokenWidth && $full)
+						continue;
+					$line .= $token;
+					$lineWidth += $tokenWidth;
+				}
+			}
+			$res[] = $line;
 			$line = '';
-			$lineLen = 0;
+			$lineWidth = 0;
+			$hasWord = false;
+			$separator = null;
+		};
+		// the text is read token by token, and cut in segments: words (printable characters other than blanks, with the
+		// control sequences placed among them or just after them) and separators (blanks, with the control sequences
+		// placed among them or before the next word; a line may also start with control sequences only)
+		$segment = null;
+		for ($i = 0; $i < $length; $i += mb_strlen($token, 'ascii')) {
+			$token = self::_token($string, $i, $tokenWidth);
+			// line feed: end of the line
+			if ($token == "\n") {
+				if ($segment)
+					$place($segment);
+				$segment = null;
+				$endLine();
+				continue;
+			}
+			$isBlank = ($token == ' ' || $token == "\t");
+			if ($tokenWidth && !$isBlank) {
+				// printable character of a word
+				if (!($segment['word'] ?? false)) {
+					if ($segment)
+						$place($segment);
+					$segment = ['word' => true, 'text' => '', 'width' => 0];
+				}
+			} else if ($isBlank) {
+				// blank of a separator
+				if ($segment['word'] ?? true) {
+					if ($segment)
+						$place($segment);
+					$segment = ['word' => false, 'text' => '', 'control' => '', 'width' => 0];
+				}
+			} else if (!$segment) {
+				// control sequence at the beginning of the line
+				$segment = ['word' => false, 'text' => '', 'control' => '', 'width' => 0];
+			}
+			// (a control sequence is added to the current segment; the control sequences of a separator are also kept
+			// apart, because they stay when its blanks are removed)
+			$segment['text'] .= $token;
+			if (!$tokenWidth && !$segment['word'])
+				$segment['control'] .= $token;
+			$segment['width'] += $tokenWidth;
 		}
-		if (($lineLen + $wordLen) >= $width) {
-			$res .= $line . "\n";
-			$line = $word;
-			$lineLen = $wordLen;
-			$word = '';
-			$wordLen = 0;
-		}
-		if ($word)
-			$line .= $word;
-		if ($line)
-			$res .= $line;
-		return ($res);
+		if ($segment)
+			$place($segment);
+		$endLine();
+		return (implode("\n", $res));
 	}
 
 	/* ********** BASIC STYLING FUNCTIONS ********** */
@@ -461,7 +509,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function bold(?string $text) : string {
-		return ($text ? "\e[1m$text\e[22m" : '');
+		return ((($text ?? '') !== '') ? "\e[1m$text\e[22m" : '');
 	}
 	/**
 	 * "Thin" text.
@@ -469,7 +517,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function faint(?string $text) : string {
-		return ($text ? "\e[2m$text\e[22m" : '');
+		return ((($text ?? '') !== '') ? "\e[2m$text\e[22m" : '');
 	}
 	/**
 	 * Italic text.
@@ -477,7 +525,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function italic(?string $text) : string {
-		return ($text ? "\e[3m$text\e[23m" : '');
+		return ((($text ?? '') !== '') ? "\e[3m$text\e[23m" : '');
 	}
 	/**
 	 * Underlined text.
@@ -485,7 +533,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function underline(?string $text) : string {
-		return ($text ? "\e[4m$text\e[24m" : '');
+		return ((($text ?? '') !== '') ? "\e[4m$text\e[24m" : '');
 	}
 	/**
 	 * Blinking text.
@@ -493,7 +541,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function blink(?string $text) : string {
-		return ($text ? "\e[5m$text\e[25m" : '');
+		return ((($text ?? '') !== '') ? "\e[5m$text\e[25m" : '');
 	}
 	/**
 	 * Reverse video text.
@@ -501,7 +549,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function negative(?string $text) : string {
-		return ($text ? "\e[7m$text\e[27m" : '');
+		return ((($text ?? '') !== '') ? "\e[7m$text\e[27m" : '');
 	}
 	/**
 	 * Striked out text.
@@ -509,7 +557,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function strikeout(?string $text) : string {
-		return ($text ? "\e[9m$text\e[29m" : '');
+		return ((($text ?? '') !== '') ? "\e[9m$text\e[29m" : '');
 	}
 	/**
 	 * Returns the escape sequence that resets all color and formatting.
@@ -525,7 +573,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function color(int|string $textColor, ?string $text) : string {
-		if (!mb_strlen($text))
+		if (($text ?? '') === '')
 			return ('');
 		$textColor = (is_string($textColor) && ctype_digit($textColor)) ? intval($textColor) : $textColor;
 		if ($textColor === "default" || (is_string($textColor) && !isset(self::COLORS[$textColor])))
@@ -542,7 +590,7 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function backColor(int|string $backColor, int|string $textColor, ?string $text) : string {
-		if (!mb_strlen($text))
+		if (($text ?? '') === '')
 			return ('');
 		$prefix1 = $prefix2 = $suffix1 = $suffix2 = '';
 		// background color
@@ -576,11 +624,11 @@ class Ansi {
 	 * @return	string	The formatted text.
 	 */
 	static public function link(?string $url, ?string $title=null) : string {
-		if (!$url && !mb_strlen($title))
+		if ((($url ?? '') === '') && (($title ?? '') === ''))
 			return ('');
-		if (!$url)
+		if (($url ?? '') === '')
 			return ($title);
-		if (!$title) {
+		if (($title ?? '') === '') {
 			$title = mb_substr($url, 0, 40);
 			$title .= (mb_strlen($url) > 40) ? '...' : '';
 		}
@@ -588,54 +636,69 @@ class Ansi {
 	}
 	/**
 	 * Generate a first level title.
+	 * The text is not interpreted (its tags are displayed as is); its control and formatting characters (ESC, C1
+	 * characters, bidirectional controls, line and paragraph separators..., except tabs and line feeds), the characters
+	 * U+FFFE and U+FFFF (forbidden in XML) and its invalid UTF-8 characters are replaced by question marks.
 	 * @param	?string	$s	The title text.
 	 * @return	string	The formatted text.
 	 */
 	static public function title1(?string $s) : string {
-		if (!mb_strlen($s))
+		if (($s ?? '') === '')
 			return ('');
-		return (self::style('<h1>' . htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE | ENT_XML1) . '</h1>'));
+		return (self::style('<h1>' . self::_escapeText($s) . '</h1>'));
 	}
 	/**
 	 * Display a second level title.
+	 * The text is not interpreted (its tags are displayed as is); its control and formatting characters (ESC, C1
+	 * characters, bidirectional controls, line and paragraph separators..., except tabs and line feeds), the characters
+	 * U+FFFE and U+FFFF (forbidden in XML) and its invalid UTF-8 characters are replaced by question marks.
 	 * @param	?string	$s	The title text.
 	 * @return	string	The formatted text.
 	 */
 	static public function title2(?string $s) : string {
-		if (!mb_strlen($s))
+		if (($s ?? '') === '')
 			return ('');
-		return (self::style('<h2>' . htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE | ENT_XML1) . '</h2>'));
+		return (self::style('<h2>' . self::_escapeText($s) . '</h2>'));
 	}
 	/**
 	 * Display a third level title.
+	 * The text is not interpreted (its tags are displayed as is); its control and formatting characters (ESC, C1
+	 * characters, bidirectional controls, line and paragraph separators..., except tabs and line feeds), the characters
+	 * U+FFFE and U+FFFF (forbidden in XML) and its invalid UTF-8 characters are replaced by question marks.
 	 * @param	?string	$s	The title text.
 	 * @return	string	The formatted text.
 	 */
 	static public function title3(?string $s) : string {
-		if (!mb_strlen($s))
+		if (($s ?? '') === '')
 			return ('');
-		return (self::style('<h3>' . htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE | ENT_XML1) . '</h3>'));
+		return (self::style('<h3>' . self::_escapeText($s) . '</h3>'));
 	}
 	/**
 	 * Display a fourth level title.
+	 * The text is not interpreted (its tags are displayed as is); its control and formatting characters (ESC, C1
+	 * characters, bidirectional controls, line and paragraph separators..., except tabs and line feeds), the characters
+	 * U+FFFE and U+FFFF (forbidden in XML) and its invalid UTF-8 characters are replaced by question marks.
 	 * @param	?string	$s	The title text.
 	 * @return	string	The formatted text.
 	 */
 	static public function title4(?string $s) : string {
-		if (!mb_strlen($s))
+		if (($s ?? '') === '')
 			return ('');
-		return (self::style('<h4>' . htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE | ENT_XML1) . '</h4>'));
+		return (self::style('<h4>' . self::_escapeText($s) . '</h4>'));
 	}
 	/**
 	 * Display a block content.
+	 * The text is not interpreted (its tags are displayed as is); its control and formatting characters (ESC, C1
+	 * characters, bidirectional controls, line and paragraph separators..., except tabs and line feeds), the characters
+	 * U+FFFE and U+FFFF (forbidden in XML) and its invalid UTF-8 characters are replaced by question marks.
 	 * @param	string	$block	Block name.
 	 * @param	?string	$s	Block text.
 	 * @return	string	The formatted text.
 	 */
 	static public function block(string $block, ?string $s) : string {
-		if (!mb_strlen($s))
+		if (($s ?? '') === '')
 			return ('');
-		return (self::style("<$block>" . htmlspecialchars($s, ENT_QUOTES | ENT_SUBSTITUTE | ENT_XML1) . "</$block>"));
+		return (self::style("<$block>" . self::_escapeText($s) . "</$block>"));
 	}
 
 	/* ********** STYLES MANAGEMENT ********** */
@@ -708,7 +771,7 @@ class Ansi {
 
 	/* ********** XML FUNCTIONS ********** */
 	/**
-	 * Interprets XML tags.
+	 * Interprets XML tags. If the XML is not valid (e.g. a control character), the text is returned without its tags.
 	 *
 	 * <h1>Title 1</h1>
 	 * <h2>Title 2</h2>
@@ -736,11 +799,13 @@ class Ansi {
 	 * @return	string	ANSI-formatted string.
 	 */
 	static public function style(?string $str) : string {
-		if (!$str)
+		if (($str ?? '') === '')
 			return ('');
 		$rootTag = 'root-' . uniqid();
 		$xml = new \DOMDocument();
-		$xml->loadXML("<$rootTag>$str</$rootTag>");
+		// invalid XML (e.g. a control character): the text is returned without its tags
+		if (!$xml->loadXML("<$rootTag>$str</$rootTag>", LIBXML_NOERROR | LIBXML_NOWARNING))
+			return (html_entity_decode(strip_tags($str), ENT_QUOTES | ENT_XML1, 'UTF-8'));
 		$result = self::_styleNode($xml->documentElement);
 		return ($result);
 	}
@@ -1094,6 +1159,8 @@ class Ansi {
 	}
 	/**
 	 * Starts a progress bar.
+	 * The cursor is hidden until progressEnd() is called. If the script ends before (uncaught exception, call to
+	 * exit()...), the cursor is displayed again at the end of the script.
 	 * @param	string	$text		(optional) Default title of the progress bar. Defaults to empty string.
 	 * @param	int	$units		(optional) Number of total units. Defaults to 100.
 	 */
@@ -1102,6 +1169,15 @@ class Ansi {
 		self::$_progressTotal = $units;
 		self::$_progressCurrent = 0;
 		TµTerm::hideCursor();
+		self::$_progressRunning = true;
+		// the cursor is displayed again at the end of the script, if the progress bar was not ended
+		if (!self::$_progressShutdownRegistered) {
+			register_shutdown_function(function() {
+				if (self::$_progressRunning)
+					TµTerm::showCursor();
+			});
+			self::$_progressShutdownRegistered = true;
+		}
 		print("\n");
 		self::_progressDraw(0, self::$_progressTotal, $text, self::$_progressWidth);
 	}
@@ -1130,7 +1206,7 @@ class Ansi {
 		self::_progressDraw(self::$_progressCurrent, self::$_progressTotal, $text, self::$_progressWidth);
 	}
 	/**
-	 * Ends a progress bar.
+	 * Ends a progress bar, and displays the cursor again.
 	 * @param	string	$text	(optional) Text left at the end of the progress bar.
 	 */
 	static public function progressEnd(string $text='') {
@@ -1138,6 +1214,8 @@ class Ansi {
 		TµTerm::moveCursorUp();
 		TµTerm::clearLine();
 		print("\r");
+		TµTerm::showCursor();
+		self::$_progressRunning = false;
 		if ($text) {
 			if (self::$_progressBold)
 				print(' ' . self::bold($text) . "\n");
@@ -1175,6 +1253,72 @@ class Ansi {
 		TµTerm::clearLine();
 		print(' ' . self::backColor(self::$_progressBackColor, self::$_progressTextColor, str_repeat('█', $progress) . str_repeat(' ', max(0, $rest))) .
 		      ' ' . str_repeat(' ', max(0, $labelOffset)) . $label);
+	}
+
+	/* ********** PRIVATE STATIC METHODS ********** */
+	/**
+	 * Escape a text to put it in the XML string given to style(). The control and formatting characters (ESC, C1
+	 * characters, bidirectional controls, line and paragraph separators..., except tabs and line feeds), the characters
+	 * U+FFFE and U+FFFF (forbidden in XML) and the invalid UTF-8 characters are replaced by question marks.
+	 * @param	string	$text	The text.
+	 * @return	string	The escaped text.
+	 */
+	static private function _escapeText(string $text) : string {
+		$text = (string)preg_replace('/(?![\n\t])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\x{FFFE}\x{FFFF}]/u', '?', mb_scrub($text, 'UTF-8'));
+		return (htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE | ENT_XML1));
+	}
+	/**
+	 * Return the token starting at a position of a text: an ANSI control sequence (see _sequenceLength()) or a UTF-8
+	 * character, with its printable width (see strlen()).
+	 * @param	string	$text		The text (valid UTF-8).
+	 * @param	int	$position	Position (in bytes) of the token in the text.
+	 * @param	?int	$width		(out) Printable width of the token: 0 for control sequences, C0 control characters
+	 *					and DEL, 8 for tabs, 1 for the other characters.
+	 * @return	string	The token.
+	 */
+	static private function _token(string $text, int $position, ?int &$width) : string {
+		$byte = ord($text[$position]);
+		// ANSI control sequence
+		if ($byte == 0x1B && ($sequenceLength = self::_sequenceLength($text, $position))) {
+			$width = 0;
+			return (mb_strcut($text, $position, $sequenceLength, 'ascii'));
+		}
+		// single-byte character
+		if ($byte < 0x80) {
+			$width = ($byte == 0x09) ? 8 : (($byte < 0x20 || $byte == 0x7F) ? 0 : 1);
+			return ($text[$position]);
+		}
+		// multibyte character (its length is given by its first byte)
+		$width = 1;
+		return (mb_strcut($text, $position, (($byte < 0xE0) ? 2 : (($byte < 0xF0) ? 3 : 4)), 'ascii'));
+	}
+	/**
+	 * Return the length (in bytes) of the ANSI control sequence starting at a position of a text: CSI sequence
+	 * ("ESC [", parameter bytes, intermediate bytes and a final byte, e.g. "ESC [ 1 m" for the bold style) or OSC
+	 * sequence ("ESC ]" ended by BEL or by "ESC \", e.g. the hyperlinks). An incomplete sequence is not a sequence.
+	 * @param	string	$text		The text.
+	 * @param	int	$position	Position (in bytes) of an ESC character in the text.
+	 * @return	int	The length of the sequence, or 0 if no sequence starts at this position.
+	 */
+	static private function _sequenceLength(string $text, int $position) : int {
+		$type = $text[$position + 1] ?? '';
+		$i = $position + 2;
+		// CSI sequence ("ESC ["): parameter bytes, intermediate bytes, then a final byte (between "@" and "~")
+		if ($type == '[') {
+			$i += strspn($text, '0123456789:;<=>?', $i);
+			$i += strspn($text, ' !"#$%&\'()*+,-./', $i);
+			$final = $text[$i] ?? '';
+			return (($final >= '@' && $final <= '~') ? ($i + 1 - $position) : 0);
+		}
+		// OSC sequence ("ESC ]"): any bytes except BEL and ESC, ended by BEL or by "ESC \"
+		if ($type == ']') {
+			$i += strcspn($text, "\x07\e", $i);
+			if (($text[$i] ?? '') == "\x07")
+				return ($i + 1 - $position);
+			if (($text[$i] ?? '') == "\e" && ($text[$i + 1] ?? '') == '\\')
+				return ($i + 2 - $position);
+		}
+		return (0);
 	}
 }
 

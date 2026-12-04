@@ -5,7 +5,7 @@
  * Validation script for the Ai data source.
  * Starts a local HTTP server (PHP built-in server) that simulates AI services, then checks:
  * - the DSN parsing (type prefix, built-in providers, OpenAI-compatible URL, custom provider class);
- * - the requests built for each type of API (chat, transcript, embedding);
+ * - the requests built for each type of API (chat, transcript, embedding), sent without escaping the UTF-8 characters;
  * - the management of the responses (JSON whatever the content type, raw content, non-JSON responses, HTTP errors);
  * - the provider-specific behaviours (OpenRouter model names, Ollama JSON mode, OpenAI max_completion_tokens,
  *   Mistral error messages);
@@ -46,6 +46,7 @@ file_put_contents("$serverPath/router.php", <<<'EOT'
 	$received = [
 		'auth'  => $_SERVER['HTTP_AUTHORIZATION'] ?? null,
 		'type'  => $_SERVER['CONTENT_TYPE'] ?? null,
+		'raw'   => file_get_contents('php://input'),
 		'json'  => json_decode(file_get_contents('php://input'), true),
 		'post'  => $_POST,
 		'files' => array_map(fn($f) => ['name' => $f['name'], 'type' => $f['type'], 'md5' => md5_file($f['tmp_name'])], $_FILES),
@@ -259,6 +260,9 @@ $received = json_decode(TµAi::factory('ai://[' . BASE_URL . '/chat]/chat-model#
 check("chat: JSON request",
       ($received['type'] ?? null) === 'application/json' && ($received['auth'] ?? null) === 'Bearer KEY' &&
       ($received['json']['model'] ?? null) === 'chat-model' && ($received['json']['messages'][0]['content'] ?? null) === 'Hello');
+$received = json_decode(TµAi::factory('ai://[' . BASE_URL . '/chat]/chat-model#KEY')->read('Bonjour été 😀'), true);
+check("chat: the UTF-8 characters of the JSON request are not escaped",
+      str_contains(($received['raw'] ?? ''), 'Bonjour été 😀') && ($received['json']['messages'][0]['content'] ?? null) === 'Bonjour été 😀');
 $received = json_decode(TµAi::factory('ai://[' . BASE_URL . '/chat]/chat-model')->read('Listen', null, $wavPath), true);
 check("chat: path to a file given as options",
       ($received['json']['messages'][0]['content'][1]['type'] ?? null) === 'input_audio' &&
@@ -458,3 +462,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed ($count).") . "\n");
+

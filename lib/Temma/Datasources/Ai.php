@@ -481,7 +481,7 @@ class Ai extends \Temma\Base\Datasource {
 			// the array is sent as multipart/form-data by cURL
 			$body = $request['body'];
 		} else {
-			$body = json_encode($request['body']);
+			$body = json_encode($request['body'], JSON_UNESCAPED_UNICODE);
 			if ($body === false)
 				throw new \Temma\Exceptions\Database('Unable to JSON-encode the AI API request: ' . json_last_error_msg(), \Temma\Exceptions\Database::FUNDAMENTAL);
 			$headers = array_merge(['Content-Type: application/json', 'Content-Length: ' . mb_strlen($body, 'ascii')], $headers);
@@ -533,3 +533,4 @@ class Ai extends \Temma\Base\Datasource {
 		return (preg_replace('/^(ai:\/\/(?:[a-zA-Z]+@)?\[[^\]?]*\?)[^\]]*/', '$1***', $dsn));
 	}
 }
+

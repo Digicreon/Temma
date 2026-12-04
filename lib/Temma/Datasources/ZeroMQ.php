@@ -285,7 +285,7 @@ class ZeroMQ extends \Temma\Base\Datasource {
 	public function set(string $key, mixed $data=null, mixed $options=null) : bool {
 		if (!$this->_enabled || is_null($data))
 			return (false);
-		return ($this->write('', json_encode($data)));
+		return ($this->write('', self::_jsonEncode($data)));
 	}
 	/**
 	 * Multiple set. The JSON-encoded data are sent as the parts of a single multipart message.
@@ -298,7 +298,8 @@ class ZeroMQ extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return (0);
 		// null values are not encoded, so mWrite() ignores them
-		$data = array_map(fn($datum) => (is_null($datum) ? null : json_encode($datum)), $data);
+		$data = array_map(fn($datum) => (is_null($datum) ? null : self::_jsonEncode($datum)), $data);
 		return ($this->mWrite($data));
 	}
 }
+

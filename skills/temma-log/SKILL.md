@@ -7,27 +7,46 @@ license: MIT
 # Logging in Temma
 
 `\Temma\Base\Log` writes application logs, by default to `log/temma.log` (and to stderr
-for CLI scripts). It is initialized by the framework: just use it.
+for CLI scripts, unless the `nostderr` option of `bin/comma` is given). It is initialized
+by the framework and by `bin/comma` (log file and log managers): just use it.
+
+CLI scripts write to the log file only if it already exists, can be written by their user
+and is not a symbolic link: `bin/comma` never creates it (a file created by another user,
+e.g. root or the deployment user, could not be written by the web server, whose log
+writes would then fail). Create the log file with the web server's user. A `php://`
+stream is always used, except `php://stderr` when messages are already written on stderr.
 
 ## Writing log messages
 
 ```php
 use \Temma\Base\Log as TµLog;
 
-TµLog::l("Always-written message");                       // unconditional
+TµLog::l('Always-written message');                       // unconditional
 TµLog::l(['zone' => 'internal', 'idx' => 3]);             // any data (print_r-serialized)
 
-TµLog::log('WARN', "Something odd happened.");            // level + message
-TµLog::log('myapp', 'DEBUG', "Entering import loop.");    // log class + level + message
+TµLog::log('WARN', 'Something odd happened.');            // level + message
+TµLog::log('myapp', 'DEBUG', 'Entering import loop.');    // log class + level + message
 ```
 
+Each written message is cleaned (it may contain user data): carriage returns are
+converted to line feeds; line feeds at the end of the message are removed; the following
+lines of a multi-line message are indented with a tab (unless they already start with a
+tab; lines starting with a space, like those of `print_r()`, are indented too), so a
+message can't forge other log lines; control and formatting characters (ESC, C1
+characters, bidirectional controls...), except line feeds and tabs, and invalid UTF-8
+sequences are replaced by `?`. Callbacks and log managers receive the cleaned message.
+
 **Levels**, from lowest to highest criticality: `DEBUG`, `INFO` (default of an unleveled
-message), `NOTE`, `WARN`, `ERROR`, `CRIT`.
+message), `NOTE` (normal but meaningful event), `WARN` (malfunction, but the current
+processing can continue), `ERROR` (malfunction, the current processing must stop), `CRIT`
+(risk of damaging the environment, e.g. data loss).
 
 **Log classes** partition messages by subsystem (free labels: `'myapp'`, `'data'`...;
 the framework uses `Temma/Base`, `Temma/Web`, `Temma/Asynk`...). A message appears only
-if its level reaches the threshold configured for its class (default class threshold:
-`NOTE`).
+if its level reaches the threshold configured for its class; the classes absent from the
+configuration (and the messages without class) use the `default` threshold. Without
+`loglevels`, the threshold is `WARN` for all classes. A list without a `default` key
+hides the messages of all the classes it doesn't contain: always add a `default` entry.
 
 ## Configuring thresholds (`etc/temma.php`)
 
@@ -37,23 +56,27 @@ if its level reaches the threshold configured for its class (default class thres
 
 // or per log class
 'loglevels' => [
-	'default'    => 'WARN',       // application messages without a class
+	'default'    => 'WARN',       // messages without a class, and classes not listed
 	'myapp'      => 'DEBUG',      // verbose during development
 	'Temma/Base' => 'ERROR',      // framework internals
 ],
 ```
 
-Also: `logFile` (`application` section) redefines or disables (`false`) the log file;
-`bufferingLoglevels` buffers low-level messages and flushes them only when an error
-occurs. In development, raising a class to `DEBUG` is the standard way to trace
-execution; in production, keep `WARN`/`ERROR`.
+Also: `logFile` (`application` section) redefines or disables (`false`) the log file (a
+relative path is relative to the project root; a `php://` stream such as `php://stdout`
+or `php://stderr` can be used, e.g. in a container; they are lost with the xinetd
+script of Asynk, see the `temma-asynk` skill); `bufferingLoglevels` buffers
+low-level messages and flushes them only when an error occurs. In development, raising a
+class to `DEBUG` is the standard way to trace execution; in production, keep
+`WARN`/`ERROR`.
 
 ## Runtime control
 
 Static methods, rarely needed (the framework initializes everything):
-`TµLog::disable()`/`enable()`, `logToStdOut(bool)`, `logToStdErr(bool)`
-(default for CLI), `setLogFile($path)`, `addCallback($fn)` (called for each message with
-request id, message, level, class).
+`TµLog::disable()`/`enable()`, `logToStdOut(bool)`, `logToStdErr(bool)` (default for
+CLI), `setLogFile($path, $ignoreErrors=false)` (a log file which can't be written throws
+an exception, unless `$ignoreErrors` is true: the messages are then lost),
+`addCallback($fn)` (called for each message with request id, message, level, class).
 
 ## Log managers (Syslog, Datadog, custom)
 
@@ -68,14 +91,21 @@ Log managers receive every log message, to forward them to a centralized platfor
 ```
 
 Built-in managers:
-- `\Temma\LogManagers\Syslog`: sends to the local syslog daemon; option in
-  `'x-syslog' => ['facility' => 'LOG_LOCAL0']`;
-- `\Temma\LogManagers\Datadog`: sends to Datadog; configuration in `'x-datadog'`
-  (API key, `service` name...; see the doc page).
+- `\Temma\LogManagers\Syslog`: sends the messages to the local syslog server only
+  (nothing is written on stderr by this manager); facility `LOG_USER` by default, option
+  in `'x-syslog' => ['facility' => 'LOG_LOCAL0']` (`LOG_LOCAL0` to `LOG_LOCAL7`); message
+  identifier `temma`, or the value of the PHP directive `syslog.ident` if it was changed
+  (its default value is `php`);
+- `\Temma\LogManagers\Datadog`: sends each message to Datadog immediately (needs the curl
+  extension; the connection is kept between the messages of a process); configuration in
+  `'x-datadog'` (API key, `service` name, `timeout` of each request in seconds, 2 by
+  default...; see the doc page).
 
 A custom manager implements `\Temma\Web\LogManager` with a
 `log($requestId, $message, $level, $class)` method; the 4-character request identifier
-groups all messages of a single request. Declare its class name in `logManager`.
+groups all messages of a single request. Declare its class name in `logManager`. Put
+its class in `lib/`: log managers are also loaded by `bin/comma`, and a log manager which
+can't be loaded makes every command-line script fail (Asynk workers included).
 
 ## Good practices
 

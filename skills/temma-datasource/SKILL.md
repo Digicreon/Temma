@@ -100,7 +100,8 @@ Null values and multiple writes:
 - `mWrite()` converts numbers to strings and skips other non-string values (arrays, objects,
   booleans) on key-value sources; a value whose write fails is skipped, the others are
   written. `mSet()` also skips values that can't be JSON-encoded. Queues (Sqs, Beanstalk,
-  ZeroMQ) throw a Database exception in `mWrite()` if a value is an array or an object.
+  ZeroMQ) throw a Database exception in `mWrite()` if a value is an array, an object or a
+  boolean, and in `mSet()` if a value can't be JSON-encoded (nothing is sent).
 - `mCopyFrom()` returns the number of keys actually copied (missing keys are not counted).
 
 Patterns of `find()`/`search()`/`clear()`/`count()` are prefixes or glob masks

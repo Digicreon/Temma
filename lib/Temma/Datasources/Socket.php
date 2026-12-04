@@ -366,7 +366,7 @@ class Socket extends \Temma\Base\Datasource {
 	public function set(string $id, mixed $data=null, mixed $options=null) : bool {
 		if (!$this->_enabled || is_null($data))
 			return (false);
-		$data = is_string($data) ? $data : json_encode($data);
+		$data = is_string($data) ? $data : self::_jsonEncode($data);
 		$data = rtrim($data, "\r\n") . "\r\n";
 		$this->write($id, $data, $options);
 		return (true);
@@ -393,3 +393,4 @@ class Socket extends \Temma\Base\Datasource {
 		return ($written);
 	}
 }
+

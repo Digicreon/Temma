@@ -54,9 +54,11 @@ $nbrDel   = $this->_dao->remove($idOrCriteria);
 
 - `get()` and `search()` return associative arrays (field name → value, renamed if a
   `fields` mapping was configured).
-- `create()` returns the new primary key. Its optional second parameter handles duplicate
-  keys ("upsert"): `true` updates all given fields, a field name updates that field, an
-  associative array updates those fields.
+- `create()` returns the new primary key. Its optional second parameter handles
+  duplicate keys ("upsert"): `true` updates all given fields, a field name updates that
+  field, a list of field names updates those fields (with the values given in the first
+  parameter; a null value sets the field to NULL; the record is left unchanged if none
+  of them is given).
 - `update()` and `remove()` accept a primary key, a criteria, or null (all records; be careful).
 
 ## Search criteria
@@ -159,7 +161,38 @@ row or value), `exec($sql)` (write query), `quote($str)` / `quoteNull($str)` (es
 ALWAYS quote interpolated values), `prepare($sql)` (prepared statements, `?` or `:name`
 placeholders; the statement's `exec($params)`, `queryOne($params, $valueField)` and
 `queryAll($params, $keyField, $valueField)` take the parameters first),
-`transaction(callable)` or `startTransaction()`/`commit()`/`rollback()`, `lastInsertId()`.
+`transaction(callable)` (commit at the end of the function; rollback if it throws an
+exception, which is not propagated, or raises a PHP error, which is propagated; if the
+commit fails, it is rolled back and the exception is thrown, also when a buffered
+request of the function still pending at its end fails, as it is executed by the commit)
+or `startTransaction()`/`commit()`/`rollback()`, `inTransaction()` (true while a
+transaction is in progress), `lastInsertId()`. Buffered requests (`exec($sql, true)`)
+are executed before the next non-buffered request (`exec()`, `queryOne()`, `queryAll()`,
+execution of a prepared query); the ones pending when `startTransaction()` is called are
+executed before the transaction (if one fails, the exception is thrown and no
+transaction is started: call `startTransaction()` before the `try` block which calls
+`rollback()`); `commit()` executes the pending ones in the transaction; `rollback()`
+removes them if a transaction is in progress; if one fails during a transaction, the
+following ones are removed. `execBufferedRequests()` executes the pending ones,
+`clearBufferedRequests()` removes them without execution (returns their number).
+
+MySQL/MariaDB connection loss (errors 2006 and 2013: server restarted, connection closed
+after `wait_timeout`, network failure...): outside of a transaction, a new connection is
+opened and the request is executed a second time, once (WARN log); a request interrupted
+by the loss of the connection may thus be executed twice. Inside a transaction, the
+request is not executed again: the transaction is lost, the `\PDOException` is thrown
+(WARN log), and the next requests fail too until `rollback()` is called (they are never
+executed outside of the lost transaction); `rollback()` doesn't throw an exception on a
+lost connection (it closes the connection, WARN log), so the connection is usable again
+after `transaction()`. If the commit fails (e.g. connection lost after the last request
+of the function), `transaction()` rolls the transaction back and throws the exception.
+The session state (variables, temporary tables, locks) is lost. This applies to `exec()`,
+`queryOne()`, `queryAll()`, buffered requests, `startTransaction()`, `commit()`,
+`rollback()` (so to DAOs), not to statements returned by `prepare()` (bound to the
+connection on which they were prepared).
+
+`$dao->getQuotedTableName()` returns the table name (with the database name if set),
+quoted for the database type, to write raw queries on the DAO's table.
 
 ## Cache
 
