@@ -90,8 +90,11 @@ class Post extends \Temma\Web\Attribute {
 			       ?: $this->_config->xtra('security', 'redirect'); // config
 			if ($url) {
 				TµLog::log('Temma/Web', 'DEBUG', "Redirecting to '$url'.");
-				if ($this->flashVar)
-					$this->_session['__' . $this->flashVar] = $_POST;
+				// flash variable (without session, it is not stored: the sessions may be disabled on purpose)
+				if ($this->flashVar && !$this->_session)
+					TµLog::log('Temma/Web', 'NOTE', "No session: the '{$this->flashVar}' flash variable is not stored.");
+				else if ($this->flashVar)
+					$this->_session->set('__' . $this->flashVar, $_POST);
 				$this->_redirect($url);
 				throw new TµFlowHalt();
 			}
@@ -100,3 +103,4 @@ class Post extends \Temma\Web\Attribute {
 		}
 	}
 }
+

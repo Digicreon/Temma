@@ -30,6 +30,10 @@ class Request {
 	private ?string $_action = null;
 	/** Parameters for the action. */
 	private ?array $_params = null;
+	/** True if the controller or action name given on the URL contains a namespace separator. */
+	private bool $_namespacedUrl = false;
+	/** True if the URL contains a dot segment ("." or "..", also URL-encoded or between slashes encoded in a chunk). */
+	private bool $_dotSegmentUrl = false;
 	/** Path from the site root. */
 	private string $_sitePath;
 
@@ -84,18 +88,21 @@ class Request {
 		$chunkedUri = explode('/', $requestUri);
 		// remove first element (the URL starts with a slash, so the first chunked element is always empty)
 		array_shift($chunkedUri);
-		// urldecode all URL chunks, and trim them
-		array_walk($chunkedUri, function(&$val, $key) {
-			$val = trim(\urldecode($val));
-		});
-		// remove empty elements
-		$chunkedUri = array_filter($chunkedUri, function($chunk) {
-			return isset($chunk[0]);
-		});
-		// extraction of the controller, if any
+		// remove empty elements, and url-decode the other ones (without trimming them: a URL with spaces or '+' characters
+		// around a controller or action name doesn't lead to the same controller or action)
+		$chunkedUri = array_values(array_filter($chunkedUri, function($chunk) {
+			return ($chunk !== '');
+		}));
+		$chunkedUri = array_map('urldecode', $chunkedUri);
+		// check if a chunk contains a dot segment, also between slashes encoded in the chunk (the web server resolves them
+		// before applying its rules, but the framework receives the raw URL: "/admin/purge/../../pub" and
+		// "/admin/purge/..%2F..%2Fpub" are "/pub" for the web server)
+		$this->_dotSegmentUrl = (preg_match('#(^|/)\.\.?(/|$)#', implode('/', $chunkedUri)) === 1);
+		// extraction of the controller and of the action, if any
 		$this->_controller = array_shift($chunkedUri);
-		// extraction of the action, if any
 		$this->_action = array_shift($chunkedUri);
+		// check if the controller or action name contains a namespace separator (not allowed on the URL)
+		$this->_namespacedUrl = (str_contains(($this->_controller ?? ''), '\\') || str_contains(($this->_action ?? ''), '\\'));
 		// remaining elements are action's parameters
 		$this->_params = $chunkedUri;
 		// extraction of the path from the site root
@@ -103,6 +110,23 @@ class Request {
 	}
 
 	/* ***************** GETTERS *************** */
+	/**
+	 * Tell if the controller or action name given on the URL contains a namespace separator (backslash).
+	 * The value doesn't change if the controller or the action is modified afterwards (by a plugin, for example).
+	 * @return	bool	True if the URL contains a namespaced controller or action name.
+	 */
+	public function isUrlNamespaced() : bool {
+		return ($this->_namespacedUrl);
+	}
+	/**
+	 * Tell if the URL contains a dot segment ("." or "..", also when they are URL-encoded, and also between slashes
+	 * encoded in a chunk of the URL, like "..%2F").
+	 * The web servers resolve the dot segments before applying their rules, but the raw URL is given to the framework.
+	 * @return	bool	True if the URL contains a dot segment.
+	 */
+	public function hasUrlDotSegment() : bool {
+		return ($this->_dotSegmentUrl);
+	}
 	/**
 	 * Tell if the current request is an AJAX request.
 	 * @return	bool	True if the "X-Requested-With" header has the "XMLHttpRequest" value.
@@ -440,3 +464,4 @@ class Request {
 		}
 	}
 }
+

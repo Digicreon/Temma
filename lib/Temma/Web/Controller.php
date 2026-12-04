@@ -10,6 +10,7 @@ namespace Temma\Web;
 
 use \Temma\Base\Log as TµLog;
 use \Temma\Exceptions\Http as TµHttpException;
+use \Temma\Exceptions\Application as TµApplicationException;
 use \Temma\Exceptions\Flow as TµFlowException;
 
 /**
@@ -364,7 +365,10 @@ class Controller implements \ArrayAccess {
 	 * as actions. Methods whose name starts with an underscore (framework helpers, magic methods) and methods
 	 * declared by the framework's base classes (\Temma\Web\Controller and its descendants in the \Temma\Web namespace)
 	 * are never callable as actions. When the controller has a proxy action, the raw action name is given to the
-	 * proxy, which is responsible for the dispatch.
+	 * proxy, which is responsible for the dispatch. Action names containing control characters are refused (404).
+	 * Without proxy action, the action name must have the exact case of the method name (404 otherwise, even if the
+	 * controller has a default action). The object must be a controller which can be instantiated: another class, or
+	 * an abstract controller, is refused (404).
 	 * @param	string	$controller	Controller name.
 	 * @param	string	$action		(optional) Action name. Call the root action if not defined.
 	 * @param	array	$parameters	(optional) List of parameters given to the sub-controller.
@@ -372,14 +376,20 @@ class Controller implements \ArrayAccess {
 	 * @return	?int	The sub-controller's execution status (self::EXEC_FORWARD, etc.). Could be null (==self::EXEC_FORWARD).
 	 * @throws	\Temma\Exceptions\Http	If the requested controller or action doesn't exist, if the action is not callable,
 	 *					or if the parameters don't match the action's signature (404).
-	 *					If the controller raised an error (500, unless it threw an HTTP exception itself).
+	 *					If the controller raised an error (500, the original exception is given by getPrevious()).
+	 * @throws	\Temma\Exceptions\Http	If the controller threw an HTTP exception (its code is sent by the bootloader).
+	 * @throws	\Temma\Exceptions\Application	If the controller threw an application exception (converted to
+	 *						a 4xx HTTP code by the bootloader).
+	 *						The message of these exceptions is prefixed with the names of the controller and
+	 *						of the method ("Controller::method: message").
 	 * @throws	\Temma\Exceptions\Flow	If the requested controller or action throws a Flow exception.
 	 */
 	final public function _subProcess(string $controller, ?string $action=null, ?array $parameters=null) : ?int {
 		TµLog::log('Temma/Web', 'DEBUG', "Subprocess of '$controller'::'$action'.");
 		// checks
-		if (!is_subclass_of($controller, '\Temma\Web\Controller')) {
-			TµLog::log('Temma/Web', 'ERROR', "Sub-controller '$controller' doesn't exist.");
+		// the object must be a controller which can be instantiated (not another class, nor an abstract controller)
+		if (!is_subclass_of($controller, '\Temma\Web\Controller') || !(new \ReflectionClass($controller))->isInstantiable()) {
+			TµLog::log('Temma/Web', 'NOTE', "Sub-controller '$controller' doesn't exist (or is not a controller which can be instantiated).");
 			throw new TµHttpException("Unable to find controller '$controller'.", 404);
 		}
 
@@ -397,17 +407,26 @@ class Controller implements \ArrayAccess {
 		} catch (TµFlowException $fe) {
 			// flow control exception: let it bubble up to the framework
 			throw $fe;
-		} catch (TµHttpException $he) {
-			// HTTP exception thrown by the controller: keep its HTTP code
+		} catch (TµHttpException|TµApplicationException $he) {
+			// HTTP or application exception thrown by the controller: the name of the controller and of the method is
+			// added to its message, and it is thrown again (the bootloader logs it and sends the matching HTTP code)
+			self::_prefixExceptionMessage($he, $controller, $method);
 			throw $he;
 		} catch (\Throwable $e) {
 			TµLog::log('Temma/Web', 'ERROR', "Unable to initialize the controller '$controller' [" . $e->getFile() . ':' . $e->getLine() . ']: ' . $e->getMessage());
-			throw new TµHttpException("Unable to initialize the controller '$controller'.", 500);
+			throw new TµHttpException("Unable to initialize the controller '$controller'.", 500, $e);
 		}
 		if ($status) // $status !== self::EXEC_FORWARD && $status !== self::EXEC_FORWARD_THROWABLE
 			return ($status);
 
 		/* ********** find the right method to execute ********** */
+		// action names containing control characters are refused, also for the proxy action (they could forge lines in
+		// the log files; such a name may be given by a plugin which shifts the URL)
+		if (($action !== null) && preg_match('/[\x00-\x1F\x7F]/', $action)) {
+			$message = 'Bad action name ' . json_encode($action, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . " on controller '$controller' (control characters are not allowed).";
+			TµLog::log('Temma/Web', 'NOTE', $message);
+			throw new TµHttpException($message, 404);
+		}
 		$isProxyAction = false;
 		$isDefaultAction = false;
 		$actionReflection = null;
@@ -429,7 +448,7 @@ class Controller implements \ArrayAccess {
 				// the action must start with a lower-case letter; underscore-prefixed methods are reserved to the framework
 				$firstLetter = $action[0];
 				if ($firstLetter === '_' || $firstLetter !== strtolower($firstLetter)) {
-					TµLog::log('Temma/Web', 'ERROR', "Actions must start with a lower-case letter (here: '$action').");
+					TµLog::log('Temma/Web', 'NOTE', "Actions must start with a lower-case letter (here: '$action').");
 					throw new TµHttpException("Actions must start with a lower-case letter (here: '$action').", 404);
 				}
 			}
@@ -438,8 +457,14 @@ class Controller implements \ArrayAccess {
 				$actionReflection = new \ReflectionMethod($obj, $action);
 				if (!$actionReflection->isPublic() ||
 				    str_starts_with($actionReflection->getDeclaringClass()->getName(), 'Temma\\Web\\')) {
-					TµLog::log('Temma/Web', 'ERROR', "Method '$action' of controller '$controller' is not an action.");
+					TµLog::log('Temma/Web', 'NOTE', "Method '$action' of controller '$controller' is not an action.");
 					throw new TµHttpException("Method '$action' of controller '$controller' is not an action.", 404);
+				}
+				// the action name must have the exact case of the method name (the names of PHP methods are
+				// case-insensitive, but the configuration of the plugins and the templates use the exact name)
+				if ($actionReflection->getName() !== $action) {
+					TµLog::log('Temma/Web', 'NOTE', "Bad case for the action '$action' of controller '$controller' (the method is '" . $actionReflection->getName() . "').");
+					throw new TµHttpException("Bad case for the action '$action' of controller '$controller'.", 404);
 				}
 				$method = $action;
 			} else if (method_exists($obj, \Temma\Web\Framework::CONTROLLERS_DEFAULT_ACTION)) {
@@ -448,6 +473,7 @@ class Controller implements \ArrayAccess {
 				$isDefaultAction = true;
 			} else {
 				// no proxy action, no action method, no default action
+				TµLog::log('Temma/Web', 'NOTE', "Unable to find action '$action' on controller '$controller'.");
 				throw new TµHttpException("Unable to find action '$action' on controller '$controller'.", 404);
 			}
 		}
@@ -466,7 +492,7 @@ class Controller implements \ArrayAccess {
 		}
 
 		/* ********** execution ********** */
-		$parameters = $parameters ?? $this->_loader->request->getParams();
+		$parameters = $parameters ?? $this->_request->getParams();
 		try {
 			// call the action (proxy action are called in a special way)
 			if ($isProxyAction)
@@ -476,19 +502,31 @@ class Controller implements \ArrayAccess {
 		} catch (TµFlowException $fe) {
 			// flow control exception: let it bubble up to the framework
 			throw $fe;
-		} catch (TµHttpException $he) {
-			// HTTP exception thrown by the action: keep its HTTP code
+		} catch (TµHttpException|TµApplicationException $he) {
+			// HTTP or application exception thrown by the action: the name of the controller and of the action is added
+			// to its message, and it is thrown again (the bootloader logs it and sends the matching HTTP code)
+			self::_prefixExceptionMessage($he, $controller, ($isProxyAction ? "$method($action)" : $method));
 			throw $he;
 		} catch (\Throwable $e) {
-			TµLog::log('Temma/Web', 'ERROR', "$controller::$method" . '[' . $e->getFile() . ':' . $e->getLine() . ']: ' . $e->getMessage());
-			// the parameters don't match the action's signature (missing parameter, bad type)
-			// (PHP raises these errors with a message like "... called in <file> on line <line>" or "... passed in <file> on line <line>")
+			$logMessage = "$controller::$method [" . $e->getFile() . ':' . $e->getLine() . ']: ' . $e->getMessage();
+			// the parameters don't match the action's signature (missing parameter, bad type, unknown named parameter,
+			// named parameter which overwrites a positional one): client error
+			// (PHP raises the type errors with a message like "... called in <file> on line <line>" or "... passed in
+			// <file> on line <line>", or "...(): Argument #<n> ($<name>) not passed" for a missing parameter when named
+			// parameters are given; the errors about named parameters are raised on the line of the call)
 			$frame = $e->getTrace()[0] ?? [];
-			if ($e instanceof \TypeError && ($frame['file'] ?? null) === __FILE__ &&
-			    preg_match('/ in ' . preg_quote(__FILE__, '/') . ' on line ' . ($frame['line'] ?? 0) . '\b/', $e->getMessage()))
-				throw new TµHttpException("$controller::$method: " . $e->getMessage(), 404);
+			$isTypeError = ($e instanceof \TypeError && ($frame['file'] ?? null) === __FILE__ &&
+			                (preg_match('/ in ' . preg_quote(__FILE__, '/') . ' on line ' . ($frame['line'] ?? 0) . '\b/', $e->getMessage()) ||
+			                 ($e instanceof \ArgumentCountError && preg_match('/^\S+\(\): Argument #\d+ \(\$\w+\) not passed$/', $e->getMessage()))));
+			$isNamedParameterError = (get_class($e) === \Error::class && $e->getFile() === __FILE__ &&
+			                          preg_match('/^(Unknown named parameter \$\w+|Named parameter \$\w+ overwrites previous argument)$/', $e->getMessage()));
+			if ($isTypeError || $isNamedParameterError) {
+				TµLog::log('Temma/Web', 'NOTE', $logMessage);
+				throw new TµHttpException(ltrim($controller, '\\') . "::$method: " . $e->getMessage(), 404);
+			}
 			// any other error
-			throw new TµHttpException("Unable to execute method '$method' on controller '$controller'.", 500);
+			TµLog::log('Temma/Web', 'ERROR', $logMessage);
+			throw new TµHttpException("Unable to execute method '$method' on controller '$controller'.", 500, $e);
 		}
 		if ($status) // $status !== self::EXEC_FORWARD && $status !== self::EXEC_FORWARD_THROWABLE
 			return ($status);
@@ -500,14 +538,29 @@ class Controller implements \ArrayAccess {
 		} catch (TµFlowException $fe) {
 			// flow control exception: let it bubble up to the framework
 			throw $fe;
-		} catch (TµHttpException $he) {
-			// HTTP exception thrown by the controller: keep its HTTP code
+		} catch (TµHttpException|TµApplicationException $he) {
+			// HTTP or application exception thrown by the controller: the name of the controller and of the method is
+			// added to its message, and it is thrown again (the bootloader logs it and sends the matching HTTP code)
+			self::_prefixExceptionMessage($he, $controller, $method);
 			throw $he;
 		} catch (\Throwable $e) {
 			TµLog::log('Temma/Web', 'ERROR', "Unable to finalize the controller '$controller' [" . $e->getFile() . ':' . $e->getLine() . ']: ' . $e->getMessage());
-			throw new TµHttpException("Unable to finalize the controller '$controller'.", 500);
+			throw new TµHttpException("Unable to finalize the controller '$controller'.", 500, $e);
 		}
 		return ($status);
+	}
+
+	/* ********** PRIVATE STATIC METHODS ********** */
+	/**
+	 * Add the names of a controller and of a method at the beginning of the message of an exception
+	 * ("Controller::method: message"). The class, the code, the file and the line of the exception are kept.
+	 * @param	\Exception	$exception	The exception.
+	 * @param	string		$controller	Name of the controller.
+	 * @param	string		$method		Name of the method.
+	 */
+	static private function _prefixExceptionMessage(\Exception $exception, string $controller, string $method) : void {
+		$property = new \ReflectionProperty(\Exception::class, 'message');
+		$property->setValue($exception, ltrim($controller, '\\') . "::$method: " . $exception->getMessage());
 	}
 }
 

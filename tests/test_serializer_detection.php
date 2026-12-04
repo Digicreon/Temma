@@ -4,6 +4,7 @@
 /**
  * Validation script for the format detection of the Serializer helper (decode() method with several types).
  * The YAML tests need the yaml extension; the NEON tests need the nette/neon library (they are skipped otherwise).
+ * Without the nette/neon library, the NEON methods throw a Framework exception with the DEPENDENCY code.
  */
 
 require_once(__DIR__ . '/../lib/Temma/Base/Autoload.php');
@@ -202,6 +203,16 @@ check("an invalid XML stream raises an IO exception (BAD_FORMAT), without PHP wa
 check("an invalid YAML stream raises an IO exception (BAD_FORMAT), without PHP warning",
       fn() => (ioExceptionCode(fn() => TµSerializer::decodeYaml("a: [1, 2\nb: }")) === TµIOException::BAD_FORMAT), $hasYaml);
 
+print("\n" . TµAnsi::bold("Missing dependency\n"));
+check('NEON without the Neon library: Framework exception with the DEPENDENCY code', function() {
+	try {
+		TµSerializer::encodeNeon(['a' => 1]);
+		return (false);
+	} catch (\Temma\Exceptions\Framework $e) {
+		return ($e->getCode() === \Temma\Exceptions\Framework::DEPENDENCY);
+	}
+}, !class_exists('\Nette\Neon\Neon'));
+
 // summary
 print("\n");
 if ($failed) {
@@ -209,3 +220,4 @@ if ($failed) {
 	exit(1);
 }
 print(TµAnsi::color('green', "All tests passed (" . ($count - $skipped) . ")" . ($skipped ? ", $skipped skipped" : '') . ".") . "\n");
+

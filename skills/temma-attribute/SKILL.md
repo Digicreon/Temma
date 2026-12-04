@@ -44,7 +44,7 @@ class MyLog extends \Temma\Web\Attribute {
 			$name = $context->getDeclaringClass()->getName() . '::' . $name;
 		$logString = "$name ({$context->getFileName()}:{$context->getStartLine()})";
 		if ($this->message)
-			$logString .= ' : ' . $this->message;
+			$logString .= ': ' . $this->message;
 		TµLog::l($logString);
 	}
 }
@@ -68,8 +68,11 @@ Through inheritance, `apply()` has the same toolbox as a controller (see the
 
 - template variables: `$this['var'] = 'value';` / `$var = $this['var'];`
 - data sources as properties: `$this->db`...
-- internal objects: `$this->_loader`, `$this->_session`, `$this->_config`,
-  `$this->_request`, `$this->_response`;
+- internal objects: `$this->_loader`, `$this->_session` (null when sessions are disabled
+  with `enableSessions: false`: an attribute which uses the session must check it, and
+  throw an exception if the session is essential, or log a message and go on without it;
+  `Auth` and `Check\*` log a NOTE and don't store their session values),
+  `$this->_config`, `$this->_request`, `$this->_response`;
 - response control: `$this->_httpCode()`, `$this->_httpError()`, `$this->_redirect()`,
   `$this->_redirect301()`, `$this->_view()`, `$this->_template()`, `$this->_templatePrefix()`,
   `$this->_contentType()`, `$this->_header()`;
@@ -99,12 +102,19 @@ public function apply(\Reflector $context) : void {
 }
 ```
 
+Like the built-in attributes, an attribute can also deny access by throwing a
+`\Temma\Exceptions\Application` (HTTP 401 for the `AUTHENTICATION` code, 403 for
+`UNAUTHORIZED`, 449 for `RETRY`, 400 otherwise) or a `\Temma\Exceptions\Http` (its own
+code). Log such refusals at NOTE level, as the built-in attributes do: a refused request
+is not a malfunction of the application (see the `temma-log` skill).
+
 ## Notes
 
 - Attributes run on web requests and on CLI commands (`temma-cli` skill) when their
   logic makes sense there; guard web-only logic accordingly.
-- Attribute classes live in the project's `lib/` directory (or `controllers/`), loaded
-  by the autoloader like any project class.
+- Attribute classes live in the project's `lib/` directory, loaded by the autoloader
+  like any project class (classes placed in `controllers/` can't be loaded by CLI
+  commands).
 
 ## Further reading
 

@@ -133,8 +133,9 @@ class User extends \Temma\Web\Controller {
 Common attribute parameters (all but `Output`): `strict` (bool), `redirect` (URL on
 error), `redirectVar` (template variable holding the URL), `redirectReferer` (default
 true: fall back to the HTTP referer), `flashVar` (flash variable receiving the submitted
-data on redirection; default `'form'` → available as `__form`; `null` disables),
-`dataVar` (template variable receiving the validated/filtered data; not for `Files`).
+data on redirection; default `'form'` → available as `__form`; `null` disables; not
+stored, with a NOTE log, when sessions are disabled), `dataVar` (template variable
+receiving the validated/filtered data; not for `Files`).
 
 Redirection priority on invalid data: `redirect` > `redirectVar` > referer (if
 `redirectReferer`) > `x-security` → `redirect` configuration. If none: HTTP 403.
@@ -176,7 +177,11 @@ $clean = \Temma\Utils\DataFilter::process($data, 'binary; mime: image', output: 
 `#[TµCheckOutput([...])]` (`\Temma\Attributes\Check\Output`) declares a contract on the
 **template variables** produced by the action (no redirection parameters); the same
 contract can be set programmatically with `$this->_response->setValidationContract($contract)`.
-The view then validates/filters outgoing data before sending it.
+The view then validates/filters outgoing data before sending it (Smarty, PHP, JSON and
+INI views; the CSV, RSS and iCal views don't use the contract). If the data don't
+respect the contract, the view throws a `\Temma\Exceptions\Framework` (code `BAD_OUTPUT`,
+the validation exception in `getPrevious()`): it is an error of the application, sent as
+an HTTP 500 error and logged as ERROR.
 
 ## JSON Schema conversion
 

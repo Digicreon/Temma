@@ -52,7 +52,8 @@ All take `(string $url, string $httpMethod='GET', ?array $data=null, ?array $coo
   array), or a **string** when a redirection was set (the redirect URL), or **null** if
   execution was interrupted;
 - **`execOutput()`**: the output stream rendered by the view (HTML, JSON...), for
-  content-level assertions;
+  content-level assertions (an empty string when the action redirects: use `execData()`
+  or `execResponse()` to check a redirection);
 - **`execResponse()`**: the `\Temma\Web\Response` object; getters `getRedirection()`,
   `getHttpError()`, `getHttpCode()` (also gives the redirection code: 301, 302...),
   `getView()`, `getTemplate()`, `getTemplatePrefix()`, `getHeaders()`, `getContentType()`,

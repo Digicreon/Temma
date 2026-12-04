@@ -159,9 +159,14 @@ class Framework {
 	 *					- false: returns an associative array of data (the template variables) or a string if a redirection was defined.
 	 *					- null: returns null.
 	 *					- true: the view or the redirection is processed.
-	 * @param	bool	$sendHeaders	(optional) Set to false to avoid sending headers. Defaults to true.
-	 * @return	null|string|array	Null by default, or a string (for a redirection) or an associative array of data if the
-	 *					$returnData parameter is set to true.
+	 * @param	bool	$sendHeaders	(optional) Set to false to avoid sending headers (and the redirection). Defaults to true.
+	 * @return	null|string|array	Null by default, or a string (for a redirection) or an associative array of data if
+	 *					$processView is false.
+	 * @throws	\Temma\Exceptions\Http	If the requested controller or action can't be executed (404 error for a
+	 *					refused name or URL), or if an HTTP error was defined.
+	 * @throws	\Temma\Exceptions\Application	If the controller throws an application exception.
+	 * @throws	\Temma\Exceptions\Framework	If no view or no template can be used, or if the output doesn't match the
+	 *					output contract.
 	 */
 	public function process(?bool $processView=true, bool $sendHeaders=true) : null|string|array {
 		/* ********** INIT ********** */
@@ -175,16 +180,37 @@ class Framework {
 		$this->_executorController[self::AUTOIMPORT_VARIABLE] = $this->_config->autoimport;
 
 		/* ********** NAME OF CONTROLLER/ACTION ********** */
+		// the controller and action names given on the URL can't contain a namespace (object names are not accepted
+		// from the URL; namespaced controllers can only be set by the configuration, routes or plugins); the check is
+		// done on the names of the URL, not on the names set by plugins (also when the process is rebooted); control
+		// characters are refused too (they could forge lines in the log files); the URLs with dot segments ("." or "..")
+		// are refused (the web server resolves them before applying its rules: "/admin/purge/../../pub" would execute
+		// the "purge" action of the "admin" controller, while the web server sees the "/pub" URL)
+		if ($this->_request->isUrlNamespaced() || $this->_request->hasUrlDotSegment() ||
+		    preg_match('/[\x00-\x1F\x7F]/', ($this->_request->getController() ?? '') . ($this->_request->getAction() ?? ''))) {
+			$message = 'Bad URL ' . json_encode($this->_request->getPathInfo(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) . ' (namespaces in the controller and action names, dot segments and control characters are not allowed).';
+			TµLog::log('Temma/Web', 'NOTE', $message);
+			throw new TµHttpException($message, 404);
+		}
 		$this->_setControllerName();
 		$this->_setActionName();
 
 		/* ********** PRE-PLUGINS ********** */
 		TµLog::log('Temma/Web', 'DEBUG', "Processing of pre-process plugins.");
 		$execStatus = \Temma\Web\Controller::EXEC_FORWARD;
-		// generate the list of pre-plugins
-		$prePlugins = $this->_generatePluginsList('pre');
+		// the global pre-plugins are executed first (they may rewrite the URL, like the Language and KebabCaseUrl
+		// plugins); then the pre-plugins specific to the controller and to the action are listed with the final names
+		$prePlugins = $this->_generatePluginsList('pre', true);
+		$specificPrePlugins = false;
 		// processing of pre-plugins
-		while (($pluginName = current($prePlugins)) !== false) {
+		while (true) {
+			if (($pluginName = current($prePlugins)) === false) {
+				if ($specificPrePlugins)
+					break;
+				$specificPrePlugins = true;
+				$prePlugins = $this->_generatePluginsList('pre', false);
+				continue;
+			}
 			next($prePlugins);
 			if (empty($pluginName))
 				continue;
@@ -210,16 +236,20 @@ class Framework {
 				break;
 			} else if ($execStatus === \Temma\Web\Controller::EXEC_RESTART) {
 				// restarts all pre-plugins execution
-				$prePlugins = $this->_generatePluginsList('pre');
-				reset($prePlugins);
+				$prePlugins = $this->_generatePluginsList('pre', true);
+				$specificPrePlugins = false;
 			} else if ($execStatus === \Temma\Web\Controller::EXEC_REBOOT) {
 				// restarts the execution from the very beginning
 				$this->process($processView, $sendHeaders);
 				return (($processView === false) ? $this->_response->getData() : null);
 			}
 		}
+		// an EXEC_HALT status goes straight to the response (redirection, HTTP error or view), without checking nor
+		// executing the controller
+		if ($execStatus === \Temma\Web\Controller::EXEC_HALT)
+			return ($this->_manageResponse($processView, $sendHeaders));
 		// an EXEC_STOP status only stops the pre-plugins phase: the processing continues with the
-		// controller (unlike EXEC_HALT, which goes straight to the view)
+		// controller (unlike EXEC_HALT, which goes straight to the response)
 		if ($execStatus === \Temma\Web\Controller::EXEC_STOP)
 			$execStatus = \Temma\Web\Controller::EXEC_FORWARD;
 
@@ -247,8 +277,11 @@ class Framework {
 				return (($processView === false) ? $this->_response->getData() : null);
 			}
 		}
+		// an EXEC_HALT status goes straight to the response, without post-plugins
+		if ($execStatus === \Temma\Web\Controller::EXEC_HALT)
+			return ($this->_manageResponse($processView, $sendHeaders));
 		// an EXEC_STOP status only stops the controller phase: the processing continues with the
-		// post-plugins (unlike EXEC_HALT, which goes straight to the view)
+		// post-plugins (unlike EXEC_HALT, which goes straight to the response)
 		if ($execStatus === \Temma\Web\Controller::EXEC_STOP)
 			$execStatus = \Temma\Web\Controller::EXEC_FORWARD;
 
@@ -289,52 +322,12 @@ class Framework {
 					$this->_setControllerName();
 					$this->_setActionName();
 					$postPlugins = $this->_generatePluginsList('post');
-					reset($postPlugins);
 				}
 			}
 		}
 
 		/* ********** RESPONSE ********** */
-		// management of HTTP errors
-		$httpError = $this->_response->getHttpError();
-		if (isset($httpError)) {
-			TµLog::log('Temma/Web', 'WARN', "HTTP error '$httpError': " . $this->_request->getController()  . "/" . $this->_request->getAction());
-			throw new TµHttpException("HTTP error.", $httpError);
-		}
-		// management of redirection if needed
-		$url = $this->_response->getRedirection();
-		if (!empty($url)) {
-			TµLog::log('Temma/Web', 'DEBUG', "Redirecting to '$url'.");
-			if ($processView === false)
-				return ($url);
-			// send the redirection code (301, 302, 303, 307... 302 if the defined code is not a redirection code) and the URL
-			$httpCode = $this->_response->getHttpCode();
-			http_response_code(($httpCode >= 300 && $httpCode < 400) ? $httpCode : 302);
-			header("Location: $url");
-			exit();
-		}
-		// return data if asked
-		if ($processView === false)
-			return ($this->_response->getData());
-		if ($processView === null)
-			return (null);
-
-		/* ********** VIEW ********** */
-		// load the view object
-		$view = $this->_loadView();
-		if ($view === false)
-			return (null);
-		// init the view
-		$this->_initView($view);
-		// send HTTP headers
-		if ($sendHeaders) {
-			TµLog::log('Temma/Web', 'DEBUG', "Writing of response headers.");
-			$view->sendHeaders($this->_response->getHeaders());
-		}
-		// send data body
-		TµLog::log('Temma/Web', 'DEBUG', "Writing of response body.");
-		$view->sendBody();
-		return (null);
+		return ($this->_manageResponse($processView, $sendHeaders));
 	}
 	/**
 	 * Returns the path to the HTML page corresponding to an HTTP error code.
@@ -475,8 +468,8 @@ class Framework {
 					// checks that the controller name's first letter is in lower case
 					$firstLetter = substr($this->_controllerName, 0, 1);
 					if ($firstLetter != lcfirst($firstLetter)) {
-						TµLog::log('Temma/Web', 'ERROR', "Bad name for controller '" . $this->_controllerName . "' (must start by a lower-case character).");
-						throw new TµHttpException("Bad name for controller '" . $this->_controllerName . "' (must start by a lower-case character).", 404);
+						TµLog::log('Temma/Web', 'NOTE', "Bad name for controller '" . $this->_controllerName . "' (must start with a lower-case character).");
+						throw new TµHttpException("Bad name for controller '" . $this->_controllerName . "' (must start with a lower-case character).", 404);
 					}
 					// ensure the controller object's name starts with an upper-case letter
 					$this->_objectControllerName = ucfirst($this->_controllerName);
@@ -502,10 +495,7 @@ class Framework {
 			}
 		}
 		// if the controller object's name doesn't start with a backslash, prepend the default namespace
-		if ($this->_objectControllerName[0] != '\\') {
-			$defaultNamespace = rtrim(($this->_config->defaultNamespace ?? ''), '\\');
-			$this->_objectControllerName = "$defaultNamespace\\" . $this->_objectControllerName;
-		}
+		$this->_objectControllerName = $this->_addDefaultNamespace($this->_objectControllerName);
 		// check that the controller object exists
 		try {
 			$this->_controllerReflection = new \ReflectionClass($this->_objectControllerName);
@@ -513,19 +503,38 @@ class Framework {
 			// the requested controller object doesn't exist, use the default controller
 			//TµLog::log('Temma/Web', 'ERROR', "No controller object '" . $this->_objectControllerName . "'.");
 			//throw new \Temma\Exceptions\Http("No controller object '" . $this->_objectControllerName . "'.", 404);
-			$this->_objectControllerName = $this->_config->defaultController;
+			$this->_objectControllerName = $this->_addDefaultNamespace($this->_config->defaultController);
 			$this->_controllerReflection = new \ReflectionClass($this->_objectControllerName);
 		}
 		// check how the controller name is spelled
 		if ($this->_controllerReflection->getName() !== trim($this->_objectControllerName, '\ '))
 			throw new TµHttpException("Bad name for controller '" . $this->_controllerName . "'.", 404);
+		// the command-line controllers of Temma (\Temma\Cli namespace) can't be executed by the web framework
+		if (str_starts_with($this->_controllerReflection->getName(), 'Temma\\Cli\\')) {
+			$message = "Command-line controller '" . $this->_controllerReflection->getName() . "' can't be executed on the web.";
+			TµLog::log('Temma/Web', 'NOTE', $message);
+			throw new TµHttpException($message, 404);
+		}
+	}
+	/**
+	 * Prepend the default namespace to a controller object name which doesn't start with a backslash.
+	 * @param	string	$objectName	Name of the controller object.
+	 * @return	string	The full name of the controller object.
+	 */
+	private function _addDefaultNamespace(string $objectName) : string {
+		if (str_starts_with($objectName, '\\'))
+			return ($objectName);
+		$defaultNamespace = rtrim(($this->_config->defaultNamespace ?? ''), '\\');
+		return ("$defaultNamespace\\" . $objectName);
 	}
 	/**
 	 * Generate the list of pre- or post-plugins.
 	 * @param	string	$type	'pre' or 'post'.
+	 * @param	?bool	$global	(optional) True to get only the global plugins, false to get only the plugins specific to the
+	 *				controller and to the action. Null (default) to get all the plugins.
 	 * @return	array	List of plugin names.
 	 */
-	private function _generatePluginsList(string $type) : array {
+	private function _generatePluginsList(string $type, ?bool $global=null) : array {
 		$plugins = $this->_config->plugins ?? [];
 		$result = [];
 		// loop on plugin configuration entries
@@ -535,17 +544,23 @@ class Framework {
 			$pluginData = is_array($pluginData) ? $pluginData : [$pluginData];
 			// global list of preplugins
 			if ($pluginKey == "_$type") {
-				$result = array_merge($result, $pluginData);
+				if ($global !== false)
+					$result = array_merge($result, $pluginData);
 				continue;
 			}
+			if ($global === true)
+				continue;
 			// controller-specific configuration, or inverse controller-specific configuration
 			$inverse = false;
 			if (str_starts_with($pluginKey, '-')) {
 				$inverse = true;
 				$pluginKey = mb_substr($pluginKey, 1);
 			}
-			if ((!$inverse && ($pluginKey == $this->_objectControllerName || $pluginKey == $this->_controllerName)) ||
-			    ($inverse && $pluginKey != $this->_objectControllerName && $pluginKey != $this->_controllerName)) {
+			// (the key is the full name of the controller object, with or without leading backslash, or the name of the
+			// controller as given on the URL)
+			$keyMatches = ((ltrim($pluginKey, '\\') == ltrim(($this->_objectControllerName ?? ''), '\\')) ||
+			               $pluginKey == $this->_controllerName);
+			if ($keyMatches != $inverse) {
 				// loop on controller configuration
 				foreach ($pluginData as $subKey => $subData) {
 					if (!is_string($subKey))
@@ -627,16 +642,73 @@ class Framework {
 	private function _setActionName() : void {
 		if (empty($this->_actionName = $this->_request->getAction()))
 			$this->_actionName = self::CONTROLLERS_ROOT_ACTION;
-		else if (($this->_actionName === self::PLUGINS_PREPLUGIN_METHOD ||
-		          $this->_actionName === self::PLUGINS_POSTPLUGIN_METHOD ||
-		          $this->_actionName === self::PLUGINS_PLUGIN_METHOD) &&
+		else if (in_array(mb_strtolower($this->_actionName), [self::PLUGINS_PREPLUGIN_METHOD, self::PLUGINS_POSTPLUGIN_METHOD, self::PLUGINS_PLUGIN_METHOD], true) &&
 		         is_a($this->_objectControllerName, '\Temma\Web\Plugin', true)) {
-			TµLog::log('Temma/Web', 'ERROR', "Try to execute a plugin method as an action on the controller '" . $this->_objectControllerName . "'.");
-			throw new TµHttpException("Try to execute a plugin method as an action on the controller '" . $this->_objectControllerName . "'.", 500);
+			// (the names of PHP methods are case-insensitive)
+			TµLog::log('Temma/Web', 'NOTE', "Try to execute a plugin method as an action on the controller '" . $this->_objectControllerName . "'.");
+			throw new TµHttpException("Try to execute a plugin method as an action on the controller '" . $this->_objectControllerName . "'.", 404);
 		}
 	}
 
 	/* ********** VIEW ********** */
+	/**
+	 * Manage the response: HTTP error, redirection, returned data or view.
+	 * @param	?bool	$processView	False to return the data (the template variables) or the redirection URL, null
+	 *					to return null (the redirection is not sent), true to process the view or the
+	 *					redirection.
+	 * @param	bool	$sendHeaders	False to avoid sending the HTTP headers (a redirection is then not sent).
+	 * @return	null|string|array	Null by default, or a string (for a redirection) or an associative array of data if
+	 *					$processView is false.
+	 * @throws	\Temma\Exceptions\Http	If an HTTP error was defined.
+	 * @throws	\Temma\Exceptions\Framework	If no view or no template can be used, or if the output doesn't match the
+	 *					output contract.
+	 */
+	private function _manageResponse(?bool $processView, bool $sendHeaders) : null|string|array {
+		// management of HTTP errors
+		$httpError = $this->_response->getHttpError();
+		if (isset($httpError)) {
+			// client errors (HTTP 4xx) are not malfunctions of the application (NOTE level)
+			$logLevel = (($httpError >= 400) && ($httpError < 500)) ? 'NOTE' : 'ERROR';
+			TµLog::log('Temma/Web', $logLevel, "HTTP error '$httpError': " . $this->_request->getController() . '/' . $this->_request->getAction());
+			throw new TµHttpException("HTTP error.", $httpError);
+		}
+		// management of redirection if needed
+		$url = $this->_response->getRedirection();
+		if (!empty($url)) {
+			TµLog::log('Temma/Web', 'DEBUG', "Redirecting to '$url'.");
+			// the redirection is not sent if the view is not processed: the URL is returned (or null)
+			if ($processView !== true)
+				return (($processView === false) ? $url : null);
+			// without HTTP headers (tests), the redirection is not sent
+			if (!$sendHeaders)
+				return (null);
+			// send the redirection code (301, 302, 303, 307... 302 if the defined code is not a redirection code) and the URL
+			$httpCode = $this->_response->getHttpCode();
+			http_response_code(($httpCode >= 300 && $httpCode < 400) ? $httpCode : 302);
+			header("Location: $url");
+			exit();
+		}
+		// return data if asked
+		if ($processView === false)
+			return ($this->_response->getData());
+		if ($processView === null)
+			return (null);
+		// load the view object
+		$view = $this->_loadView();
+		if ($view === false)
+			return (null);
+		// init the view
+		$this->_initView($view);
+		// send HTTP headers
+		if ($sendHeaders) {
+			TµLog::log('Temma/Web', 'DEBUG', "Writing of response headers.");
+			$view->sendHeaders($this->_response->getHeaders());
+		}
+		// send data body
+		TµLog::log('Temma/Web', 'DEBUG', "Writing of response body.");
+		$view->sendBody();
+		return (null);
+	}
 	/**
 	 * Load the view.
 	 * @return	false|\Temma\Web\View	Instance of the requested view, or false if the view has been disabled.

@@ -140,7 +140,7 @@ abstract class View {
 	 * If an output validation contract is defined, data are validated with it.
 	 * @return	array	Associative array of template variables.
 	 * @throws	\Temma\Exceptions\Framework	If data are not an associative array with string keys (BAD_OUTPUT).
-	 * @throws	\Temma\Exceptions\Application	If data don't respect the validation contract.
+	 * @throws	\Temma\Exceptions\Framework	If data don't respect the validation contract (BAD_OUTPUT).
 	 */
 	protected function _getTemplateData() : array {
 		// get data
@@ -158,7 +158,7 @@ abstract class View {
 		$validationContract = $this->_response->getValidationContract();
 		if (!$validationContract)
 			return ($data);
-		$data = TµDataFilter::process($data, $validationContract);
+		$data = self::_validateOutput($data, $validationContract);
 		if (!is_array($data))
 			throw new TµFrameworkException("Validated template data must be an associative array.", TµFrameworkException::BAD_OUTPUT);
 		return ($data);
@@ -172,7 +172,7 @@ abstract class View {
 	 * @param	string	$name		Name of the view-specific template variable.
 	 * @param	array	$excluded	(optional) List of variables that must not be used when all template variables are used.
 	 * @return	mixed	The data.
-	 * @throws	\Temma\Exceptions\Application	If data don't respect the validation contract.
+	 * @throws	\Temma\Exceptions\Framework	If data don't respect the validation contract (BAD_OUTPUT).
 	 */
 	protected function _getSerializationData(string $name, array $excluded=[]) : mixed {
 		// get data
@@ -185,8 +185,25 @@ abstract class View {
 		// data validation
 		$validationContract = $this->_response->getValidationContract();
 		if ($validationContract)
-			$data = TµDataFilter::process($data, $validationContract);
+			$data = self::_validateOutput($data, $validationContract);
 		return ($data);
+	}
+
+	/* ********** PRIVATE STATIC METHODS ********** */
+	/**
+	 * Validate output data with a validation contract.
+	 * @param	mixed	$data		The data.
+	 * @param	mixed	$contract	The validation contract.
+	 * @return	mixed	The validated data.
+	 * @throws	\Temma\Exceptions\Framework	If data don't respect the validation contract (BAD_OUTPUT). It is an error
+	 *						of the application (HTTP 500), not of the client.
+	 */
+	static private function _validateOutput(mixed $data, mixed $contract) : mixed {
+		try {
+			return (TµDataFilter::process($data, $contract));
+		} catch (\Temma\Exceptions\Application $e) {
+			throw new TµFrameworkException("Output data don't respect the validation contract: " . $e->getMessage(), TµFrameworkException::BAD_OUTPUT, $e);
+		}
 	}
 }
 

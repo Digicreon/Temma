@@ -52,7 +52,7 @@ class Php extends \Temma\Web\View {
 	/**
 	 * Init.
 	 * @throws	\Temma\Exceptions\Framework	If the "@output" template variable is not an associative array.
-	 * @throws	\Temma\Exceptions\Application	If data don't respect the validation contract.
+	 * @throws	\Temma\Exceptions\Framework	If data don't respect the output validation contract (BAD_OUTPUT).
 	 */
 	public function init() : void {
 		// check if the page could be stored in cache

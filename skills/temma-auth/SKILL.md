@@ -98,10 +98,14 @@ class Blog extends \Temma\Web\Controller {
 }
 ```
 
-Unauthorized access yields an HTTP 401 by default. To redirect to the login form instead:
-globally with `'x-security' => ['authRedirect' => '/auth/login']`, or per attribute with
-`#[TµAuth(redirect: '/auth/login', storeUrl: true)]` (`storeUrl` saves the requested URL
-to return to it after login).
+By default, a refused access yields an HTTP error: 401 when the user is not authenticated
+(or is authenticated while `authenticated: false` is required), 403 when an authenticated
+user doesn't have the required role or service (or has a forbidden one). To redirect to
+the login form instead: globally with `'x-security' => ['authRedirect' => '/auth/login']`,
+or per attribute with `#[TµAuth(redirect: '/auth/login', storeUrl: true)]` (`storeUrl`
+saves the requested URL to return to it after login). Without session
+(`enableSessions: false`), the URL and the `__authError` flash variable are not stored
+(NOTE log); the redirection still happens.
 
 ## Using the authenticated user
 

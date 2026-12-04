@@ -26,5 +26,7 @@ class Framework extends \Exception {
 	const ROUTE = 5;
 	/** Bad output data. */
 	const BAD_OUTPUT = 6;
+	/** Missing dependency (PHP extension or library). */
+	const DEPENDENCY = 7;
 }
 

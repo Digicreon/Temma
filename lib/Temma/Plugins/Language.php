@@ -66,11 +66,11 @@ class Language extends \Temma\Web\Plugin {
 		/* The language was given as first URL chunk. */
 		// we shift all URL chunks
 		$newController = $this['ACTION'];
-		$this->_loader->request->setController($newController);
-		$params = $this->_loader->request->getParams();
+		$this->_request->setController($newController);
+		$params = $this->_request->getParams();
 		$newAction = array_shift($params);
-		$this->_loader->request->setAction($newAction);
-		$this->_loader->request->setParams($params);
+		$this->_request->setAction($newAction);
+		$this->_request->setParams($params);
 		/* Read the translation file if needed. */
 		$readTranslationFile = $this->_loader->config->xtra('language', 'readTranslationFile', true);
 		if ($readTranslationFile) {

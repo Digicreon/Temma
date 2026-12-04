@@ -34,14 +34,14 @@ class Router extends \Temma\Web\Plugin {
 		// read the configuration
 		$this->_extractRoutes();
 		// get method
-		$currentMethod = $this->_loader->request->getMethod();
+		$currentMethod = $this->_request->getMethod();
 		// get URL chunks
 		$chunks = [];
-		if (($ctrl = $this->_loader->request->getController())) {
+		if (($ctrl = $this->_request->getController())) {
 			$chunks[] = $ctrl;
-			if (($action = $this->_loader->request->getAction())) {
+			if (($action = $this->_request->getAction())) {
 				$chunks[] = $action;
-				$chunks = array_merge($chunks, $this->_loader->request->getParams());
+				$chunks = array_merge($chunks, $this->_request->getParams());
 			}
 		}
 		// process, searching for the actual method or the catchall
@@ -87,7 +87,7 @@ class Router extends \Temma\Web\Plugin {
 		}
 		[$controller, $method] = $res;
 		$this['CONTROLLER'] = $controller;
-		$this->_loader->request->setController($controller);
+		$this->_request->setController($controller);
 		if (($pos = mb_strpos($method, '(')) === false) {
 			$action = $method;
 			$params = [];
@@ -111,8 +111,8 @@ class Router extends \Temma\Web\Plugin {
 			}
 		}
 		$this['ACTION'] = $action;
-		$this->_loader->request->setAction($action);
-		$this->_loader->request->setParams($params);
+		$this->_request->setAction($action);
+		$this->_request->setParams($params);
 		// define URL
 		$url = "/$controller/$action";
 		if ($params)

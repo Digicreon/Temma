@@ -19,6 +19,29 @@ A controller must:
    tree under `controllers/` or `lib/`);
 4. define its actions as public methods whose names start with a lowercase letter.
 
+Controller and action names containing a backslash are refused on the URL (404, NOTE
+log): a namespaced controller can't be called directly by its object name; make it
+reachable with the `defaultNamespace` configuration directive, routes, the Router plugin
+(`x-router`), or a plugin which sets the controller with `setController()`. The check
+applies to the first two chunks of the URL even when they are data (with a
+`proxyController`, a Router parameter or a slug handled by `__call()`): such values
+can't contain a backslash. Controller and action names of the URL containing a control
+character (`%0A`, `%1B`...) are refused the same way (404, NOTE log with the URL encoded
+in JSON), so that they can't forge lines in the log files; an action name with a control
+character is also refused when it comes from a plugin which shifts the URL (Language),
+even for a proxy action. All the chunks of the URL are url-decoded (a `+` is a space)
+and not trimmed: a URL with spaces or `+` characters around a controller or action name
+(`/%20article/show`, `/article+/show`) doesn't lead to the same controller or action,
+and the data given on the URL (parameters, route variables, slugs) keep their spaces.
+A URL with a dot segment (`.` or `..`, even encoded: `%2e%2e`, or between encoded slashes:
+`..%2F`) gives a 404 error (NOTE log): the web server resolves the dot segments before
+applying its rules, whereas Temma receives the raw URL (`/admin/purge/../../pub` is
+`/pub` for the web server, and so is `/admin/purge/..%2F..%2Fpub` for a web server which
+decodes encoded slashes, like nginx).
+
+The command-line controllers of Temma (`\Temma\Cli` namespace) are never executed by a
+web request, even when selected by a route or a plugin (404, NOTE log).
+
 ```php
 <?php
 
@@ -44,18 +67,45 @@ default values as needed; validate them with a validation contract for anything 
 
 Only public methods declared by the application, whose name starts with a lowercase letter,
 are actions. Never callable from a URL (404, even when the controller has `__call()`):
-methods starting with `_` (framework helpers like `_redirect()`, magic methods) or with an
-uppercase letter, protected/private methods, and public methods inherited from the
-framework's `Temma\Web\*` classes (`offsetGet()`, `offsetSet()`...).
+methods starting with `_` (framework helpers like `_redirect()`, magic methods other
+than `__invoke()`) or with an uppercase letter, protected/private methods, public
+methods inherited from the framework's `Temma\Web\*` classes (`offsetGet()`,
+`offsetSet()`...), and the `preplugin()`, `postplugin()` and `plugin()` methods of a
+controller which is also a plugin (whatever the case of the name in the URL; NOTE log).
 
 HTTP errors:
 - 404: unknown controller or action (with no default controller/action to handle it), a
-  method that is not an action, or URL parameters that don't match the action's signature
-  (missing parameter, value not convertible to the declared type);
-- 500: any exception or error raised inside the action, `__wakeup()` or `__sleep()`
-  (including a `TypeError` in the action's own code);
+  URL with a dot segment, a class which is not a controller (e.g. `/arrayObject/count`)
+  or an abstract controller, a method that is not an action, an action name whose case
+  differs from the method name (`/page/oK` for `ok()`, `/admin/dELETE` for `delete()`,
+  even when the controller has `__call()`; a `__proxy()` action receives the name as
+  is), or URL parameters that don't match the action's signature (missing parameter,
+  value not convertible to the declared type, e.g. `/article/show/abc` for
+  `show(int $id)`); unknown actions, classes which are not controllers, wrong cases and
+  parameters which don't match are logged at NOTE level;
+- 500 (ERROR log): any other exception or error raised inside the action, `__wakeup()` or
+  `__sleep()` (including a `TypeError` in the action's own code); the original exception
+  is given by `getPrevious()` of the `\Temma\Exceptions\Http` exception (code 500);
 - a `\Temma\Exceptions\Http` thrown there keeps its code:
-  `throw new \Temma\Exceptions\Http('Forbidden.', 403);`.
+  `throw new \Temma\Exceptions\Http('Gone.', 410);`; a `\Temma\Exceptions\Application`
+  is converted to 401 (`AUTHENTICATION` code), 403 (`UNAUTHORIZED`), 449 (`RETRY`) or 400
+  (other codes). The names of the controller and of the method are added at the beginning
+  of their message (`Article::show: Unknown article.`), then they are thrown again (they
+  are logged by the entry point of the framework).
+
+Logs (`Temma/Web` class, see the `temma-log` skill): the URLs refused by the framework
+(names with a backslash, a control character or a wrong case, URLs with dot segments,
+classes which are not controllers or are abstract, methods which are not actions,
+command-line controllers, camel case or non-canonical kebab case URL with the KebabCaseUrl
+plugin, wrong API version with the Api plugin) and the refusals of the attributes
+(`Auth`, `Method`, `Methods\*`, `Referer`, `Check\*`) are logged at NOTE level. An
+exception reaching the entry point of the framework (`\Temma\Web\Bootloader`) is logged at
+NOTE level for client errors (HTTP 4xx, including the `\Temma\Exceptions\Application`
+converted to 400, 401, 403 or 449), and at ERROR level otherwise (with the stack trace of
+the exceptions which are neither `Http` nor `Application`, `\Temma\Exceptions\Framework`
+included). An HTTP error set with `_httpError()` (by a controller or a plugin, e.g.
+KebabCaseUrl or Api) is also logged (`HTTP error 'CODE'`), at NOTE level for HTTP 4xx
+codes and at ERROR level otherwise.
 
 ## Special methods
 

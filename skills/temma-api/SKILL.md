@@ -47,7 +47,8 @@ It provides:
 - **Versioned routing**: URLs are `/v<version>/<controller>/<action>/<params>`, mapped to
   controllers in the matching namespace. `/v1/user/list` calls `\v1\User::list()`;
   `/v2/user/remove/123` calls `\v2\User::remove(123)`. Several versions coexist, each in
-  its own namespace tree.
+  its own namespace tree. The controller name of the URL must start with a lower-case
+  character (`/v1/User/list` gives a 404 error).
 - **JSON view** set by default for all actions.
 - **Authentication** with public/private key pairs, sent on each request either as HTTP
   Basic credentials (public key = login, private key = password), or as a bearer token

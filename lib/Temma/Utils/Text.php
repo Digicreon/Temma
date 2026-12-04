@@ -372,35 +372,27 @@ class Text {
 	}
 	/**
 	 * Tells if a string contains a lower case character.
+	 * Characters without case (digits, dashes, punctuation...) are ignored.
 	 * @param	?string	$txt	The input string, or null.
 	 * @return	bool	True if the string contains a lower case character.
 	 */
 	static public function hasLower(?string $txt) : bool {
 		if (!$txt)
 			return (false);
-		$length = mb_strlen($txt);
-		for ($i = 0; $i < $length; $i++) {
-			$char = mb_substr($txt, $i, 1);
-			if ($char == mb_convert_case($char, MB_CASE_LOWER))
-				return (true);
-		}
-		return (false);
+		// (characters without case, like digits and dashes, are not lower case characters)
+		return (preg_match('/\p{Ll}/u', $txt) === 1);
 	}
 	/**
 	 * Tells if a string contains an upper case character.
+	 * Characters without case (digits, dashes, punctuation...) are ignored.
 	 * @param	?string	$txt	The input string, or null.
 	 * @return	bool	True if the string contains an upper case character.
 	 */
 	static public function hasUpper(?string $txt) : bool {
 		if (!$txt)
 			return (false);
-		$length = mb_strlen($txt);
-		for ($i = 0; $i < $length; $i++) {
-			$char = mb_substr($txt, $i, 1);
-			if ($char == mb_convert_case($char, MB_CASE_UPPER))
-				return (true);
-		}
-		return (false);
+		// (characters without case, like digits and dashes, are not upper case characters)
+		return (preg_match('/\p{Lu}/u', $txt) === 1);
 	}
 	/**
 	 * Converts a string from a given case to another one.
@@ -736,3 +728,4 @@ class Text {
 		return (implode(';', $css));
 	}
 }
+

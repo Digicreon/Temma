@@ -33,7 +33,6 @@ class Bootloader {
 			$temma->process();
 		} catch (\Throwable $e) {
 			// error management
-			TµLog::log('Temma/Web', 'CRIT', "Critical error [" . $e->getFile() . ':' . $e->getLine() . "]: '" . $e->getMessage() . "'.");
 			$httpCode = 500;
 			$errorPage = '';
 			if (is_a($e, '\Temma\Exceptions\Http')) {
@@ -48,8 +47,13 @@ class Bootloader {
 					$httpCode = 449;
 				else
 					$httpCode = 400;
-			} else
-				TµLog::log('Temma/Web', 'CRIT', $e->getTrace());
+			}
+			// client errors (HTTP 4xx) are not malfunctions of the application (NOTE level), the other errors are (ERROR
+			// level, with the stack trace of the exceptions which are neither Http nor Application, Framework included)
+			$isClientError = (($httpCode >= 400) && ($httpCode < 500));
+			TµLog::log('Temma/Web', ($isClientError ? 'NOTE' : 'ERROR'), 'Error [' . $e->getFile() . ':' . $e->getLine() . "]: '" . $e->getMessage() . "'.");
+			if (!is_a($e, '\Temma\Exceptions\Http') && !is_a($e, '\Temma\Exceptions\Application'))
+				TµLog::log('Temma/Web', 'ERROR', $e->getTrace());
 			if (isset($temma))
 				$errorPage = $temma->getErrorPage($httpCode);
 			$httpString = self::_httpCodeToString($httpCode);
