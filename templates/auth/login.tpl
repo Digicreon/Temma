@@ -22,6 +22,9 @@
  * page loading and form submission. An MD5 hash is also sent, just to ensure data
  * consistency.
  *
+ * If SSO providers are configured (Google, Microsoft, LinkedIn, GitHub, OpenID Connect...),
+ * a link is displayed for each of them, which sends the user to the provider's authentication page.
+ *
  * @author	Amaury Bouchard <amaury@amaury.net>
  * @copyright	© 2023-2025, Amaury Bouchard
  *}
@@ -89,6 +92,14 @@
 				You have been detected as a robot, please try again
 			{elseif $__authStatus == 'attempts'}
 				Too many authentication attempts. Please try later.
+			{elseif $__authStatus == 'ssoCancelled'}
+				The authentication has been cancelled
+			{elseif $__authStatus == 'ssoEmail'}
+				This account has no verified email address. Please use your email address to sign in.
+			{elseif $__authStatus == 'ssoNoAccount'}
+				No account matches this identity
+			{elseif $__authStatus == 'ssoError'}
+				The authentication failed, please try again
 			{else}
 				An error occurred
 			{/if}
@@ -114,6 +125,15 @@
 			<input id="email" type="email" name="email" placeholder="name@domain.com" />
 			<input type="submit" value="Send" />
 		</form>
+		{* links to the SSO providers *}
+		{if $ssoProviders}
+			<p>Or sign in with:</p>
+			<ul>
+				{foreach $ssoProviders as $ssoName => $ssoLabel}
+					<li><a href="/auth/sso/{$ssoName|escape:'url'}">{$ssoLabel}</a></li>
+				{/foreach}
+			</ul>
+		{/if}
 		<p><small>
 			By sending your email address, you accept the terms of use.<br />
 			Authentication requires the deposit of a cookie on your browser.
