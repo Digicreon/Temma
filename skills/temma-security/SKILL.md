@@ -51,6 +51,12 @@ use the dedicated skill mentioned for details.
   is present).
 - APIs: HTTPS mandatory (HTTP Basic keys travel on every request); private keys stored
   hashed (`password_hash()`), never in clear.
+- SSO (`x-security` → `auth` → `sso`): an identity is linked to an existing account only
+  through an email address certified by the provider. Don't weaken it: `trustEmail` is for
+  an identity provider whose administrator is trusted (corporate SSO), never for a public
+  one; restrict Google and Microsoft to the organization (`hostedDomain`, `tenant`) for a
+  back-office. Removing the access of a user means removing the user (or its roles) or
+  its `AuthIdentity` rows: an identity stays valid whatever happens to the email address.
 
 ## 5. Sessions → `temma-auth`
 
