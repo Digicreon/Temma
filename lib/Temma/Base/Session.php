@@ -243,7 +243,8 @@ class Session implements \ArrayAccess {
 	 * request sent at the same time with the previous identifier still finds its session, and doesn't receive
 	 * another identifier (its cookie could replace the right one). It is kept REPLACED_DURATION seconds when
 	 * sessions are stored in a data source (as long as any other session if the data source has no data
-	 * lifetime, like files and SQL databases), and until PHP's garbage collection for native PHP sessions.
+	 * lifetime, like files), and until PHP's garbage collection for native PHP sessions. If a late request
+	 * writes data in the previous session, it becomes an ordinary unauthenticated session, with the session lifetime.
 	 * Nothing is done if the HTTP headers were already sent, because the new cookie couldn't be sent.
 	 * @return	bool	True if the identifier has been replaced.
 	 */

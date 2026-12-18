@@ -10,6 +10,8 @@
  *   PHP sessions); nothing is done when the HTTP headers were already sent.
  * - The session lifetime and the permissions of the session files are given to the data source in an array of
  *   options; sessions stored in files are restricted to their owner.
+ * - Sessions stored in an SQL database: the previous session expires by itself, and its identifier is not used
+ *   anymore afterwards.
  * - Auth controller: the identifier is renewed when a user authenticates, and the previous session is not
  *   authenticated.
  */
@@ -229,6 +231,44 @@ check('regenerateId(): the previous session is kept, and can still be read and w
       (fileperms("$appPath/tmp/files/sess:$oldId") & 0777) === 0600);
 $next = fileSession($newId);
 check('regenerateId(): the new session has all the data', $next['currentUserId'] === 12 && $next['basket'] === 'apples' && $next['late'] === null);
+
+print("\n" . TµAnsi::bold("Sessions stored in an SQL database\n"));
+$sessionDb = \Temma\Base\Datasource::factory("sqlite:$appPath/var/sessions.sq3");
+$sessionDb->exec('CREATE TABLE TemmaData (
+                      "key"       VARCHAR(255) NOT NULL PRIMARY KEY,
+                      data        TEXT,
+                      expiration  BIGINT
+                  )');
+// creates a session stored in the SQL database, as if the browser had sent the given identifier
+function sqlSession(?string $cookie) : \Temma\Base\Session {
+	global $sessionDb;
+	$_COOKIE = $cookie ? ['TestSession' => $cookie] : [];
+	return (\Temma\Base\Session::factory($sessionDb, 'TestSession', 3600));
+}
+// returns the remaining lifetime of a stored session (null if it is not stored)
+function sqlSessionLifetime(string $sessionId) : ?int {
+	global $sessionDb;
+	$line = $sessionDb->queryOne('SELECT expiration FROM TemmaData WHERE "key" = ' . $sessionDb->quote("sess:$sessionId"));
+	return (isset($line['expiration']) ? ((int)$line['expiration'] - time()) : null);
+}
+$session = sqlSession(null);
+$session['basket'] = 'apples';
+$oldId = $session->getSessionId();
+check('the session is stored with its lifetime', abs((sqlSessionLifetime($oldId) ?? 0) - 3600) <= 5);
+$session = sqlSession($oldId);
+$session->regenerateId();
+$newId = $session->getSessionId();
+$session['currentUserId'] = 12;
+check('regenerateId(): the previous session expires after REPLACED_DURATION seconds, the new one has the session lifetime',
+      $newId !== $oldId && abs((sqlSessionLifetime($oldId) ?? 0) - \Temma\Base\Session::REPLACED_DURATION) <= 5 &&
+      abs((sqlSessionLifetime($newId) ?? 0) - 3600) <= 5);
+$late = sqlSession($oldId);
+check('regenerateId(): a late request with the previous identifier finds its session, without the authentication',
+      $late->getSessionId() === $oldId && $late['basket'] === 'apples' && $late['currentUserId'] === null);
+$sessionDb->exec('UPDATE TemmaData SET expiration = ' . (time() - 1) . ' WHERE "key" = ' . $sessionDb->quote("sess:$oldId"));
+$expired = sqlSession($oldId);
+check('once the previous session has expired, its identifier is not used anymore',
+      $expired->getSessionId() !== $oldId && $expired['basket'] === null && sqlSession($newId)['currentUserId'] === 12);
 
 print("\n" . TµAnsi::bold("Auth controller: identifier renewed at login\n"));
 $test = new \Temma\Web\Test($appPath, "$appPath/etc/temma.php");

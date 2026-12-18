@@ -15,7 +15,9 @@
  * - mCopyFrom() counts only the copied keys (not the missing ones);
  * - a disabled data source behaves like an empty one, and writings are ignored (matrix of all the methods,
  *   including the Memcache data source);
- * - the "$source[] = $value" syntax (without key) is forbidden on key-value data sources.
+ * - the "$source[] = $value" syntax (without key) is forbidden on key-value data sources;
+ * - Sql data source: data written with a lifetime are not returned anymore once expired, and are removed by purge()
+ *   (called from time to time when data are written).
  * The DSN masking, the generic factory, mWrite()/mSet() on a data source which is not a key-value data source
  * (null values skipped), and the Dummy data source are tested too.
  *
@@ -416,16 +418,20 @@ foreach ($sqlDsns as $dsn) {
 	if ($sql->getType() == 'mysql') {
 		$tableCreated = !$sql->queryOne("SHOW TABLES LIKE 'TemmaData'");
 		$sql->exec("CREATE TABLE IF NOT EXISTS TemmaData (
-		                `key`  VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-		                data   LONGTEXT,
-		                PRIMARY KEY (`key`)
+		                `key`       VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+		                data        LONGTEXT,
+		                expiration  BIGINT,
+		                PRIMARY KEY (`key`),
+		                INDEX expiration (expiration)
 		            ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci");
 		$keyField = '`key`';
 	} else {
 		$sql->exec('CREATE TABLE TemmaData (
-		                "key"  VARCHAR(255) NOT NULL PRIMARY KEY,
-		                data   TEXT
+		                "key"       VARCHAR(255) NOT NULL PRIMARY KEY,
+		                data        TEXT,
+		                expiration  BIGINT
 		            )');
+		$sql->exec('CREATE INDEX TemmaData_expiration ON TemmaData (expiration)');
 		$keyField = '"key"';
 	}
 	try {
@@ -444,6 +450,95 @@ foreach ($sqlDsns as $dsn) {
 			$sql->mWrite(["{$prefix}sort-1" => 'b', "{$prefix}sort-2" => 'a']);
 			return (($sql->find("{$prefix}sort-", true, 'data') === ["{$prefix}sort-2" => 'a', "{$prefix}sort-1" => 'b']) &&
 			        ($sql->find("{$prefix}sort-", false, '-key') === ["{$prefix}sort-2", "{$prefix}sort-1"]));
+		});
+		// data lifetime: the expiration dates are read and modified directly in the table
+		$getExpiration = function(string $key) use ($sql, $keyField) : ?int {
+			$line = $sql->queryOne("SELECT expiration FROM TemmaData WHERE $keyField = " . $sql->quote($key));
+			return (isset($line['expiration']) ? (int)$line['expiration'] : null);
+		};
+		$expire = function(string $key) use ($sql, $keyField) : void {
+			$sql->exec('UPDATE TemmaData SET expiration = ' . (time() - 1) . " WHERE $keyField = " . $sql->quote($key));
+		};
+		$isNear = fn(?int $expiration, int $lifetime) : bool => ($expiration !== null && abs($expiration - time() - $lifetime) <= 5);
+		check('write() and set(): lifetime given as a number of seconds or in an array of options', function() use ($sql, $prefix, $getExpiration, $isNear) {
+			$sql->write("{$prefix}exp-int", 'a', 600);
+			$sql->write("{$prefix}exp-array", 'a', ['expiration' => 600]);
+			$sql->set("{$prefix}exp-set", ['a' => 1], ['expiration' => 600]);
+			$sql->write("{$prefix}exp-none", 'a');
+			$sql->write("{$prefix}exp-other", 'a', ['permissions' => 0600]);
+			return ($isNear($getExpiration("{$prefix}exp-int"), 600) && $isNear($getExpiration("{$prefix}exp-array"), 600) &&
+			        $isNear($getExpiration("{$prefix}exp-set"), 600) && ($sql->get("{$prefix}exp-set") === ['a' => 1]) &&
+			        ($getExpiration("{$prefix}exp-none") === null) && ($getExpiration("{$prefix}exp-other") === null));
+		});
+		check('mWrite() and mSet(): lifetime applied to all the keys', function() use ($sql, $prefix, $getExpiration, $isNear) {
+			$sql->mWrite(["{$prefix}exp-m1" => 'a', "{$prefix}exp-m2" => 'b'], 600);
+			$sql->mSet(["{$prefix}exp-m3" => 'a', "{$prefix}exp-m4" => 'b'], ['expiration' => 600]);
+			return ($isNear($getExpiration("{$prefix}exp-m1"), 600) && $isNear($getExpiration("{$prefix}exp-m2"), 600) &&
+			        $isNear($getExpiration("{$prefix}exp-m3"), 600) && $isNear($getExpiration("{$prefix}exp-m4"), 600));
+		});
+		check('a data written again takes the new lifetime (or loses it)', function() use ($sql, $prefix, $getExpiration, $isNear) {
+			$sql->write("{$prefix}exp-int", 'b', 60);
+			$sql->write("{$prefix}exp-array", 'b');
+			$sql->mWrite(["{$prefix}exp-m1" => 'c', "{$prefix}exp-m2" => 'd']);
+			$sql->mWrite(["{$prefix}exp-m3" => 'c', "{$prefix}exp-m4" => 'd'], 60);
+			return ($isNear($getExpiration("{$prefix}exp-int"), 60) && ($getExpiration("{$prefix}exp-array") === null) &&
+			        ($getExpiration("{$prefix}exp-m1") === null) && ($getExpiration("{$prefix}exp-m2") === null) &&
+			        $isNear($getExpiration("{$prefix}exp-m3"), 60) && $isNear($getExpiration("{$prefix}exp-m4"), 60) &&
+			        ($sql->read("{$prefix}exp-m4") === 'd'));
+		});
+		check('read() and get() with a callback use the lifetime', function() use ($sql, $prefix, $getExpiration, $isNear) {
+			$sql->read("{$prefix}exp-cb-read", fn() => 'abc', 600);
+			$sql->get("{$prefix}exp-cb-get", fn() => 'abc', ['expiration' => 600]);
+			return ($isNear($getExpiration("{$prefix}exp-cb-read"), 600) && $isNear($getExpiration("{$prefix}exp-cb-get"), 600));
+		});
+		check('an expired data is not returned anymore (read(), get(), mRead(), mGet(), isSet(), find(), count()), its row is kept', function() use ($sql, $prefix, $getExpiration, $expire) {
+			$sql->mWrite(["{$prefix}old-1" => 'a', "{$prefix}old-2" => 'b'], 600);
+			$sql->set("{$prefix}old-3", 'c');
+			$before = $sql->count("{$prefix}old-");
+			$expire("{$prefix}old-1");
+			return (($before === 3) && ($sql->read("{$prefix}old-1") === null) && ($sql->get("{$prefix}old-1") === null) &&
+			        !$sql->isSet("{$prefix}old-1") && !isset($sql["{$prefix}old-1"]) &&
+			        ($sql->mRead(["{$prefix}old-1", "{$prefix}old-2"]) === ["{$prefix}old-1" => null, "{$prefix}old-2" => 'b']) &&
+			        ($sql->mGet(["{$prefix}old-1", "{$prefix}old-3"]) === ["{$prefix}old-1" => null, "{$prefix}old-3" => 'c']) &&
+			        ($sql->find("{$prefix}old-", true, 'key') === ["{$prefix}old-2" => 'b', "{$prefix}old-3" => '"c"']) &&
+			        ($sql->count("{$prefix}old-") === 2) && ($getExpiration("{$prefix}old-1") !== null));
+		});
+		check('an expired data is replaced by the value of a callback, and can be written again', function() use ($sql, $prefix, $getExpiration, $expire) {
+			$fromCallback = $sql->read("{$prefix}old-1", fn() => 'new');
+			$expire("{$prefix}old-2");
+			$sql->write("{$prefix}old-2", 'again');
+			return (($fromCallback === 'new') && ($sql->read("{$prefix}old-1") === 'new') && ($getExpiration("{$prefix}old-1") === null) &&
+			        ($sql->read("{$prefix}old-2") === 'again') && ($sql->count("{$prefix}old-") === 3));
+		});
+		check('purge() removes the expired data only, and returns their number', function() use ($sql, $prefix, $keyField, $expire) {
+			// the expired data of the previous tests (and of the table) are removed first
+			$sql->purge();
+			$sql->mWrite(["{$prefix}purge-1" => 'a', "{$prefix}purge-2" => 'b', "{$prefix}purge-3" => 'c'], 600);
+			$sql->write("{$prefix}purge-4", 'd');
+			$expire("{$prefix}purge-1");
+			$expire("{$prefix}purge-2");
+			$removed = $sql->purge();
+			$rows = $sql->queryAll("SELECT $keyField FROM TemmaData WHERE SUBSTR($keyField, 1, " . mb_strlen("{$prefix}purge-") . ') = ' . $sql->quote("{$prefix}purge-") . " ORDER BY $keyField");
+			return (($removed === 2) && (array_column($rows, 'key') === ["{$prefix}purge-3", "{$prefix}purge-4"]) && ($sql->purge() === 0));
+		});
+		check('the expired data are purged from time to time when data are written', function() use ($sql, $prefix, $keyField, $expire) {
+			$sql->write("{$prefix}auto-purge", 'a', 600);
+			$expire("{$prefix}auto-purge");
+			$isStored = fn() : bool => (bool)$sql->queryOne("SELECT $keyField FROM TemmaData WHERE $keyField = " . $sql->quote("{$prefix}auto-purge"));
+			$storedBefore = $isStored();
+			// a purge is done on average once every PURGE_FREQUENCY writings: 30 times this number is (almost) always enough
+			$maxWritings = 30 * \Temma\Datasources\Sql::PURGE_FREQUENCY;
+			for ($i = 0; $i < $maxWritings && $isStored(); $i++)
+				$sql->write("{$prefix}auto-write", (string)$i);
+			return ($storedBefore && !$isStored() && ($sql->read("{$prefix}auto-write") !== null));
+		});
+		check('purge() on a disabled data source: nothing is removed', function() use ($sql, $prefix, $keyField, $expire) {
+			$sql->write("{$prefix}disabled-purge", 'a', 600);
+			$expire("{$prefix}disabled-purge");
+			$sql->disable();
+			$removed = $sql->purge();
+			$sql->enable();
+			return (($removed === 0) && $sql->queryOne("SELECT $keyField FROM TemmaData WHERE $keyField = " . $sql->quote("{$prefix}disabled-purge")) && ($sql->purge() === 1));
 		});
 	} finally {
 		// cleanup without the key-value methods
