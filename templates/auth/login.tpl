@@ -26,7 +26,7 @@
  * a link is displayed for each of them, which sends the user to the provider's authentication page.
  *
  * @author	Amaury Bouchard <amaury@amaury.net>
- * @copyright	© 2023-2025, Amaury Bouchard
+ * @copyright	© 2023-2026, Amaury Bouchard
  *}
 <!DOCTYPE html>
 <html>

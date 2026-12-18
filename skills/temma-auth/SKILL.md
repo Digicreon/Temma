@@ -65,13 +65,17 @@ session on every request) and as a **route** (exposes `/auth/login` and `/auth/l
 ```
 
 The login form template is `templates/auth/login.tpl` (a minimal one is provided; create
-your own). It POSTs an `email` field to `/auth/login`, and can use the `authError`
-(unknown email) and `authSent` (email sent) template variables.
+your own). It POSTs an `email` field to `/auth/authentication`, with a `hash` field computed
+in JavaScript (anti-robot check: copy it from the provided template, or disable it with
+`robotCheckDisabled`). The result is given by the `__authStatus` flash variable: `tokenSent`
+(link sent; also shown for an unknown address), `email` (invalid address), `attempts` (too
+many attempts), `robot`, `badToken` (invalid or expired link), `logout`.
 
 Options under `x-security` → `auth`: `emailSender`, `emailSubject`, `emailText` (with
 `%s` replaced by the login URL; write `%%` for a literal `%`; empty = default message),
 `registration` (`true` to auto-register unknown emails), `redirection` (URL after login;
-default home page). Logout: link to `/auth/logout`.
+default home page), `robotCheckDisabled` (`true` to skip the anti-robot check). Logout: link
+to `/auth/logout`.
 Emails are sent through the `temma-email` machinery (configure a transport if the local
 MTA can't send).
 
