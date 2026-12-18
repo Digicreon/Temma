@@ -236,7 +236,23 @@ $items = $this->_session['basket'] ?? [];      // read
 unset($this->_session['basket']);              // delete
 ```
 
-Also: `get($key, $default)`, `getAll()`, `getPrefix($prefix)`. **Flash variables** (name
+Also: `get($key, $default)`, `getAll()`, `getPrefix($prefix)`.
+
+**Session identifier**: it is not renewed at each request. The `Auth` controller renews it when
+a user logs in (magic link and SSO), to protect against session fixation. A custom
+authentication must do the same, **before** writing the user in session:
+
+```php
+$this->_session->regenerateId();               // false if the HTTP headers were already sent
+$this->_session['currentUserId'] = $userId;
+```
+
+The previous session is not authenticated and expires by itself (after 5 minutes in a data
+source with data lifetime); a request sent in parallel with the previous identifier keeps it.
+With a session data source, an identifier received in cookie which matches no stored session
+is replaced by a new one (native PHP sessions: `session.use_strict_mode = 1` in `php.ini`).
+
+**Flash variables** (name
 prefixed with `__`) live one request: set `$this->_session['__status'] = 'saved';` before
 a redirection, and on the next request it is extracted (removed from the session) and made
 available as the `__status` template variable (`$this['__status']` in controllers,

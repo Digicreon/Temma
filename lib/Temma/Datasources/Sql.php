@@ -116,18 +116,38 @@ use \Temma\Exceptions\Database as TµDatabaseException;
  * <code>
  * -- MySQL/MariaDB
  * CREATE TABLE TemmaData (
- *     `key`  VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
- *     data   LONGTEXT,
- *     PRIMARY KEY (`key`)
+ *     `key`       VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+ *     data        LONGTEXT,
+ *     expiration  BIGINT,
+ *     PRIMARY KEY (`key`),
+ *     INDEX expiration (expiration)
  * ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
  * -- PostgreSQL and SQLite
  * CREATE TABLE TemmaData (
- *     "key"  VARCHAR(255) NOT NULL PRIMARY KEY,
- *     data   TEXT
+ *     "key"       VARCHAR(255) NOT NULL PRIMARY KEY,
+ *     data        TEXT,
+ *     expiration  BIGINT
  * );
+ * CREATE INDEX TemmaData_expiration ON TemmaData (expiration);
+ * </code>
+ *
+ * Data lifetime (key-value mode): a data may be written with a lifetime, given in seconds in the options
+ * (number, or associative array with an "expiration" key). Its expiration date is stored as a Unix timestamp
+ * in the 'expiration' column (null for a data without lifetime). An expired data is not returned anymore by
+ * the reading methods (read(), get(), mRead(), mGet(), isSet(), find(), count()), even if its row still exists.
+ * The expired rows are removed by the purge() method, which is also called automatically from time to time
+ * when data are written (on average once every PURGE_FREQUENCY writings).
+ * <code>
+ * // data which expires in one hour
+ * $db->set('key', $data, 3600);
+ * $db->set('key', $data, ['expiration' => 3600]);
+ * // remove the expired data
+ * $db->purge();
  * </code>
  */
 class Sql extends \Temma\Base\Datasource {
+	/** Constant: In key-value mode, the expired data are purged on average once every PURGE_FREQUENCY writings. */
+	const PURGE_FREQUENCY = 100;
 	/** Constant: Database prefixes. */
 	const DATABASE_TYPES = [
 		'mysqli',
@@ -661,7 +681,7 @@ class Sql extends \Temma\Base\Datasource {
 
 	/* ********** ARRAY-LIKE REQUESTS ********** */
 	/**
-	 * Return the number of elements.
+	 * Return the number of elements. Expired data are not counted.
 	 * @param	?string	$pattern	(optional) Prefix to match. Null to count all elements.
 	 * @return	int	The number of elements.
 	 */
@@ -669,9 +689,10 @@ class Sql extends \Temma\Base\Datasource {
 		if (!$this->_enabled)
 			return (0);
 		$sql = "SELECT COUNT(*) AS cnt
-		        FROM TemmaData";
+		        FROM TemmaData
+		        WHERE " . $this->_getNotExpiredCondition();
 		if ($pattern !== null)
-			$sql .= " WHERE " . $this->_getPrefixCondition($pattern);
+			$sql .= " AND " . $this->_getPrefixCondition($pattern);
 		$res = $this->queryOne($sql);
 		return ((int)$res['cnt']);
 	}
@@ -680,14 +701,15 @@ class Sql extends \Temma\Base\Datasource {
 	/**
 	 * Tell if a key exists in database.
 	 * @param	string $key	Key to check.
-	 * @return	bool	True if the key exists.
+	 * @return	bool	True if the key exists (and is not expired).
 	 */
 	public function isSet(string $key) : bool {
 		if (!$this->_enabled)
 			return (false);
 		$sql = "SELECT COUNT(*) AS cnt
 		        FROM TemmaData
-		        WHERE " . $this->_getKeyField() . " = " . $this->quote($key);
+		        WHERE " . $this->_getKeyField() . " = " . $this->quote($key) . "
+		          AND " . $this->_getNotExpiredCondition();
 		$res = $this->queryOne($sql);
 		return ($res['cnt'] != 0);
 	}
@@ -737,10 +759,25 @@ class Sql extends \Temma\Base\Datasource {
 		$sql = $this->_isSqlite() ? 'DELETE FROM TemmaData' : 'TRUNCATE TABLE TemmaData';
 		$this->exec($sql);
 	}
+	/**
+	 * Remove the expired data.
+	 * Expired data are never returned by the reading methods, and this method is called automatically from time to
+	 * time when data are written. It may be called explicitly (in a scheduled task, for example) to keep the table
+	 * small without depending on the writings.
+	 * @return	int	The number of removed data. 0 if the data source is disabled.
+	 */
+	public function purge() : int {
+		if (!$this->_enabled)
+			return (0);
+		$sql = "DELETE FROM TemmaData
+		        WHERE expiration IS NOT NULL
+		          AND expiration <= " . time();
+		return ($this->exec($sql));
+	}
 
 	/* ********** RAW REQUESTS ********** */
 	/**
-	 * Return a list of keys that start with a prefix.
+	 * Return a list of keys that start with a prefix. Expired data are not returned.
 	 * @param	string			$prefix		The prefix to match.
 	 * @param	bool			$getValues	(optional) True to fetch the associated values. False by default.
 	 * @param	null|bool|string|array	$sort		(optional) Sort criteria:
@@ -761,7 +798,8 @@ class Sql extends \Temma\Base\Datasource {
 		if ($getValues)
 			$sql .= ", data";
 		$sql .= " FROM TemmaData
-		         WHERE " . $this->_getPrefixCondition($prefix);
+		         WHERE " . $this->_getPrefixCondition($prefix) . "
+		           AND " . $this->_getNotExpiredCondition();
 		if ($sort === true)
 			$sql .= " ORDER BY $keyField DESC";
 		else if ($sort === false)
@@ -798,7 +836,8 @@ class Sql extends \Temma\Base\Datasource {
 	 *						If scalar: the value is returned.
 	 *						If callback: the value returned by the function (a string) is stored as is in the
 	 *						database, and returned.
-	 * @param	mixed	$options		Not used.
+	 * @param	mixed	$options		(optional) Lifetime (in seconds, or associative array with an "expiration" key)
+	 *						used to store the data returned by the callback.
 	 * @return	?string	The data fetched from the database, or null.
 	 * @throws	\Temma\Exceptions\Database	If the default value or the value returned by the callback is not a string.
 	 * @throws	\Exception	If an error occured.
@@ -808,7 +847,8 @@ class Sql extends \Temma\Base\Datasource {
 		if ($this->_enabled) {
 			$sql = "SELECT data
 			        FROM TemmaData
-			        WHERE " . $this->_getKeyField() . " = " . $this->quote($key);
+			        WHERE " . $this->_getKeyField() . " = " . $this->quote($key) . "
+			          AND " . $this->_getNotExpiredCondition();
 			$res = $this->queryOne($sql);
 			if (isset($res['data']))
 				return ($res['data']);
@@ -836,7 +876,8 @@ class Sql extends \Temma\Base\Datasource {
 		$keyField = $this->_getKeyField();
 		$sql = "SELECT $keyField, data
 		        FROM TemmaData
-		        WHERE $keyField IN (" . implode(', ', $quotedKeys) . ")";
+		        WHERE $keyField IN (" . implode(', ', $quotedKeys) . ")
+		          AND " . $this->_getNotExpiredCondition();
 		$data = $this->queryAll($sql);
 		$result = array_fill_keys($keys, null);
 		foreach ($data as $line)
@@ -848,7 +889,8 @@ class Sql extends \Temma\Base\Datasource {
 	 * @param	string	$key		Key to add or update.
 	 * @param	mixed	$data		(optional) Data value (a string or a number, converted to string).
 	 *					The data is deleted if the value is not given or if it is null.
-	 * @param	mixed	$options	Not used.
+	 * @param	mixed	$options	(optional) Lifetime of the data, in seconds, or associative array with an
+	 *					"expiration" key. No lifetime by default.
 	 * @return	bool	True, or false if the data source is disabled.
 	 * @throws	\Temma\Exceptions\Database	If the database type doesn't support the key-value mode, or if the value
 	 *						is not null, a string or a number.
@@ -864,7 +906,8 @@ class Sql extends \Temma\Base\Datasource {
 			return (true);
 		}
 		// create or update key
-		$this->exec($this->_getUpsertRequest([$key => $data]));
+		$this->exec($this->_getUpsertRequest([$key => $data], $options));
+		$this->_purgeSometimes();
 		return (true);
 	}
 	/**
@@ -872,7 +915,8 @@ class Sql extends \Temma\Base\Datasource {
 	 * Keys with a null value are removed (and not counted). Numbers are converted to strings; other
 	 * non-string values (arrays, objects, booleans) are skipped and not counted.
 	 * @param	array	$data		Associative array with keys and their associated values.
-	 * @param	mixed	$options	Not used.
+	 * @param	mixed	$options	(optional) Lifetime of the data, in seconds, or associative array with an
+	 *					"expiration" key. No lifetime by default.
 	 * @return	int	The number of set data.
 	 * @throws	\Temma\Exceptions\Database	If the database type doesn't support the key-value mode.
 	 */
@@ -894,7 +938,8 @@ class Sql extends \Temma\Base\Datasource {
 		if (!$data)
 			return (0);
 		// create or update the keys (the number of lines given by exec() counts updated lines twice)
-		$this->exec($this->_getUpsertRequest($data));
+		$this->exec($this->_getUpsertRequest($data, $options));
+		$this->_purgeSometimes();
 		return (count($data));
 	}
 
@@ -1005,27 +1050,47 @@ class Sql extends \Temma\Base\Datasource {
 		return ("$keyField LIKE " . $this->quote($pattern) . " ESCAPE '!'");
 	}
 	/**
+	 * Returns the SQL condition matching the data of the TemmaData table which are not expired.
+	 * @return	string	The SQL condition.
+	 */
+	private function _getNotExpiredCondition() : string {
+		return ('(expiration IS NULL OR expiration > ' . time() . ')');
+	}
+	/**
+	 * Remove the expired data of the TemmaData table, on average once every PURGE_FREQUENCY calls.
+	 * Called when data are written, so the table doesn't keep the expired data forever.
+	 */
+	private function _purgeSometimes() : void {
+		if (random_int(1, self::PURGE_FREQUENCY) == 1)
+			$this->purge();
+	}
+	/**
 	 * Returns the request which creates or updates keys in the TemmaData table.
-	 * @param	array	$data	Associative array with keys and their associated values (not null).
+	 * @param	array	$data		Associative array with keys and their associated values (not null).
+	 * @param	mixed	$options	(optional) Lifetime of the data, in seconds, or associative array with an
+	 *					"expiration" key. The data have no lifetime if it is not given.
 	 * @return	string	The SQL request.
 	 * @throws	\Temma\Exceptions\Database	If the database type doesn't support the key-value mode.
 	 */
-	private function _getUpsertRequest(array $data) : string {
+	private function _getUpsertRequest(array $data, mixed $options=null) : string {
 		$keyField = $this->_getKeyField();
+		// expiration date (Unix timestamp), or NULL for data without lifetime
+		$lifetime = self::_getExpirationOption($options);
+		$expiration = ($lifetime > 0) ? (string)(time() + $lifetime) : 'NULL';
 		$values = [];
 		foreach ($data as $key => $value)
-			$values[] = '(' . $this->quote($key) . ', ' . $this->quote($value) . ')';
-		$sql = "INSERT INTO TemmaData ($keyField, data)
+			$values[] = '(' . $this->quote($key) . ', ' . $this->quote($value) . ", $expiration)";
+		$sql = "INSERT INTO TemmaData ($keyField, data, expiration)
 		        VALUES " . implode(', ', $values);
 		// MySQL/MariaDB (the "AS alias" syntax replacing VALUES() is not supported by MariaDB)
 		if ($this->_type == 'mysql') {
 			if (count($data) == 1)
-				return ("$sql ON DUPLICATE KEY UPDATE data = " . $this->quote(reset($data)));
-			return ("$sql ON DUPLICATE KEY UPDATE data = VALUES(data)");
+				return ("$sql ON DUPLICATE KEY UPDATE data = " . $this->quote(reset($data)) . ", expiration = $expiration");
+			return ("$sql ON DUPLICATE KEY UPDATE data = VALUES(data), expiration = VALUES(expiration)");
 		}
 		// PostgreSQL and SQLite (3.24+)
 		if ($this->_type == 'pgsql' || $this->_isSqlite())
-			return ("$sql ON CONFLICT ($keyField) DO UPDATE SET data = EXCLUDED.data");
+			return ("$sql ON CONFLICT ($keyField) DO UPDATE SET data = EXCLUDED.data, expiration = EXCLUDED.expiration");
 		throw new \Temma\Exceptions\Database("The key-value mode is not supported with the '{$this->_type}' database type.", \Temma\Exceptions\Database::FUNDAMENTAL);
 	}
 

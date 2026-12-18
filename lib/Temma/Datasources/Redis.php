@@ -38,6 +38,7 @@ use \Temma\Base\Log as TµLog;
  *     $ndb['key'] = 'value';
  *     // insertion of a key-value pair, with a 1 hour expiration
  *     $ndb->set('key', 'value', 3600);
+ *     $ndb->set('key', 'value', ['expiration' => 3600]);
  *     // insertion of many key-value pairs
  *     $ndb->mSet([
  *         'key1' => 'val1',
@@ -609,7 +610,8 @@ class Redis extends \Temma\Base\Datasource {
 	 *						If scalar: the value is returned.
 	 *						If callback: the value returned by the function (a string) is stored as is in the
 	 *						data source, and returned.
-	 * @param	mixed	$options		(optional) Key expiration timeout used to store the data returned by the callback.
+	 * @param	mixed	$options		(optional) Key expiration timeout (in seconds, or associative array with an
+	 *						"expiration" key) used to store the data returned by the callback.
 	 * @return	?string	The value associated to the key.
 	 * @throws	\Temma\Exceptions\Database	If the default value or the value returned by the callback is not a string.
 	 */
@@ -651,7 +653,8 @@ class Redis extends \Temma\Base\Datasource {
 	 * Add a key-value pair, with a raw value (not JSON-encoded). If the given value is null, the key is removed.
 	 * @param	string	$key		Key.
 	 * @param	mixed	$value		(optional) Value associated to the key (a string or a number, converted to string).
-	 * @param	mixed	$timeout	(optional) Key expiration timeout. 0 by default, to set no expiration.
+	 * @param	mixed	$timeout	(optional) Key expiration timeout, in seconds, or associative array with an
+	 *					"expiration" key. 0 by default, to set no expiration.
 	 * @return	bool	True, or false if the data source is disabled.
 	 * @throws	\Temma\Exceptions\Database	If the value is not null, a string or a number.
 	 * @throws	\Exception	If something went wrong.
@@ -667,7 +670,7 @@ class Redis extends \Temma\Base\Datasource {
 			return (true);
 		}
 		// manage options
-		$timeout = (int)$timeout;
+		$timeout = self::_getExpirationOption($timeout);
 		if ($timeout > 0)
 			$this->_ndbCall(fn(\Redis $ndb) => $ndb->setex($key, $timeout, $value));
 		else
@@ -679,7 +682,8 @@ class Redis extends \Temma\Base\Datasource {
 	 * Keys with a null value are removed (and not counted). Numbers are converted to strings; other
 	 * non-string values (arrays, objects, booleans) are skipped and not counted.
 	 * @param	array	$data		Associative array with keys and their associated values.
-	 * @param	mixed	$timeout	(optional) Key expiration timeout. 0 by default, to set no expiration.
+	 * @param	mixed	$timeout	(optional) Key expiration timeout, in seconds, or associative array with an
+	 *					"expiration" key. 0 by default, to set no expiration.
 	 * @return	int	The number of set data.
 	 */
 	public function mWrite(array $data, mixed $timeout=0) : int {
@@ -701,7 +705,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$data || !$this->_ndbCall(fn(\Redis $ndb) => $ndb->mset($data)))
 			return (0);
 		// manage timeouts
-		$timeout = (int)$timeout;
+		$timeout = self::_getExpirationOption($timeout);
 		if ($timeout > 0) {
 			foreach ($data as $key => $value)
 				$this->_ndbCall(fn(\Redis $ndb) => $ndb->expire($key, $timeout));
@@ -782,7 +786,8 @@ class Redis extends \Temma\Base\Datasource {
 	 *						If scalar: the value is returned.
 	 *						If callback: the value returned by the function is stored JSON-encoded in the
 	 *						data source, and returned.
-	 * @param	mixed	$options		(optional) Key expiration timeout used to store the data returned by the callback.
+	 * @param	mixed	$options		(optional) Key expiration timeout (in seconds, or associative array with an
+	 *						"expiration" key) used to store the data returned by the callback.
 	 * @return	mixed	The JSON-decoded value associated to the key.
 	 */
 	public function get(string $key, mixed $defaultOrCallback=null, mixed $options=null) : mixed {
@@ -824,7 +829,8 @@ class Redis extends \Temma\Base\Datasource {
 	 * Add a key-value pair. The value is JSON-encoded. If the given value is null, the key is removed.
 	 * @param	string	$key		Key.
 	 * @param	mixed	$value		(optional) Value associated to the key.
-	 * @param	mixed	$timeout	(optional) Key expiration timeout. 0 by default, to set no expiration.
+	 * @param	mixed	$timeout	(optional) Key expiration timeout, in seconds, or associative array with an
+	 *					"expiration" key. 0 by default, to set no expiration.
 	 * @return	bool	True, or false if the data source is disabled.
 	 * @throws	\Exception	If something went wrong.
 	 */
@@ -838,7 +844,7 @@ class Redis extends \Temma\Base\Datasource {
 			return (true);
 		}
 		// manage options
-		$timeout = (int)$timeout;
+		$timeout = self::_getExpirationOption($timeout);
 		// set value
 		$value = self::_jsonEncode($value);
 		if ($timeout > 0)
@@ -851,7 +857,8 @@ class Redis extends \Temma\Base\Datasource {
 	 * Multiple set. The values are JSON-encoded.
 	 * @param	array	$data		Associative array with keys and their associated values. Keys with a null value are removed
 	 *					(and not counted).
-	 * @param	mixed	$timeout	(optional) Key expiration timeout. 0 by default, to set no expiration.
+	 * @param	mixed	$timeout	(optional) Key expiration timeout, in seconds, or associative array with an
+	 *					"expiration" key. 0 by default, to set no expiration.
 	 * @return	int	The number of set data.
 	 */
 	public function mSet(array $data, mixed $timeout=0) : int {
@@ -867,7 +874,7 @@ class Redis extends \Temma\Base\Datasource {
 		if (!$data || !$this->_ndbCall(fn(\Redis $ndb) => $ndb->mset($data)))
 			return (0);
 		// manage timeouts
-		$timeout = (int)$timeout;
+		$timeout = self::_getExpirationOption($timeout);
 		if ($timeout > 0) {
 			foreach ($data as $key => $value)
 				$this->_ndbCall(fn(\Redis $ndb) => $ndb->expire($key, $timeout));

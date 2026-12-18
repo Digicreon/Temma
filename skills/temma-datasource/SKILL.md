@@ -73,8 +73,13 @@ Method form, richer:
 - **Connection** (rarely needed, connections are lazy): `connect()`, `reconnect()`,
   `disconnect()`.
 
-The `$options` parameter is source-specific (TTL in seconds for Redis/Memcache, an
-options array for S3...). The killer feature of `get()`/`read()` is the **callback
+The `$options` parameter is source-specific (TTL in seconds for Redis/Memcache, file
+permissions for File, an options array for S3...). Every data source accepts an
+associative array with an `expiration` key (lifetime in seconds): Redis, Memcache and
+Sql use it, the sources without data lifetime (File, S3...) ignore it. So code which
+doesn't know the type of its data source writes
+`$source->set($key, $value, ['expiration' => 3600])`. File reads its permissions from
+the `permissions` key of this array (`['permissions' => 0600]`). The killer feature of `get()`/`read()` is the **callback
 fallback**, perfect for cache-aside:
 
 ```php
@@ -144,6 +149,11 @@ Two key-value specifics worth knowing:
 - **Sql** as a key-value store: requires a `TemmaData` table (MySQL/MariaDB, where keys
   must be ASCII, PostgreSQL or SQLite; see the `datasource-sql` page for the
   `CREATE TABLE`). Keys are case-sensitive; prefixes are matched literally.
+  Data lifetime: `$db->set($key, $value, 3600)` (or `['expiration' => 3600]`) stores the
+  expiration date in the `expiration` column (indexed integer, Unix timestamp, null for
+  no lifetime). Expired data are never returned by the reading methods; their rows are
+  removed by `$db->purge()`, also called automatically from time to time on writings
+  (call it from a scheduled task to keep the table small).
 
 ## Further reading
 

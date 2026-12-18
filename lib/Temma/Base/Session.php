@@ -16,8 +16,15 @@ use \Temma\Base\Log as TµLog;
  * This object should be called as soon as possible during the process of a web
  * application. It creates a session ID which is stored on the client side in
  * a cookie. If a session ID was already existing in cookie, the session is
- * fetched from this ID, and a new session ID is created and stored in cookie.
+ * fetched from this ID. An identifier received in cookie which matches no stored
+ * session is not used: a new one is created.
  *
+ * The session ID is not renewed at each request. It must be renewed when the user
+ * authenticates, to protect against session fixation:
+ * <code>
+ * $session->regenerateId();
+ * $session['currentUserId'] = $userId;
+ * </code>
  *
  * Example of a script which creates a session and store a session variable:
  * <code>
@@ -53,6 +60,8 @@ class Session implements \ArrayAccess {
 	const MEDIUM_DURATION = 2592000;
 	/** Constant: Long session duration (1 year). */
 	const LONG_DURATION = 31536000;
+	/** Constant: Lifetime of a session whose identifier has been replaced by regenerateId() (5 minutes). */
+	const REPLACED_DURATION = 300;
 	/** Cache management object. */
 	private ?\Temma\Base\Datasource $_cache = null;
 	/** Name of the session cookie. */
@@ -181,8 +190,11 @@ class Session implements \ArrayAccess {
 			$data = $this->_cache->get("sess:$oldSessionId");
 			if (isset($data['_magic']) && $data['_magic'] == 'Ax')
 				$this->_data = $data['data'] ?? null;
-			else
+			else {
+				// unknown session: the received identifier is not used (protection against session fixation)
 				unset($_COOKIE[$cookieName]);
+				$this->_sessionId = $newSessionId;
+			}
 			$newSessionId = $this->_sessionId;
 			$mustSendCookie = true;
 		}
@@ -223,6 +235,51 @@ class Session implements \ArrayAccess {
 	}
 
 	/* ********** MANAGEMENT ********** */
+	/**
+	 * Replace the session identifier by a new one; the session data are kept.
+	 * To be called when the user authenticates, BEFORE the authentication is written in the session: it protects
+	 * against session fixation (someone who knew the previous identifier doesn't get the authenticated session).
+	 * The previous session is not removed immediately. It is kept with the data it had before the call, so a
+	 * request sent at the same time with the previous identifier still finds its session, and doesn't receive
+	 * another identifier (its cookie could replace the right one). It is kept REPLACED_DURATION seconds when
+	 * sessions are stored in a data source (as long as any other session if the data source has no data
+	 * lifetime, like files), and until PHP's garbage collection for native PHP sessions. If a late request
+	 * writes data in the previous session, it becomes an ordinary unauthenticated session, with the session lifetime.
+	 * Nothing is done if the HTTP headers were already sent, because the new cookie couldn't be sent.
+	 * @return	bool	True if the identifier has been replaced.
+	 */
+	public function regenerateId() : bool {
+		if (headers_sent()) {
+			TµLog::log('Temma/Base', 'WARN', "Unable to regenerate the session identifier: HTTP headers already sent.");
+			return (false);
+		}
+		if (!isset($this->_cache)) {
+			// standard PHP session: the previous session file is kept
+			if (session_status() != PHP_SESSION_ACTIVE)
+				return (false);
+			TµLog::log('Temma/Base', 'DEBUG', "Regenerating session identifier.");
+			return (session_regenerate_id(false));
+		}
+		TµLog::log('Temma/Base', 'DEBUG', "Regenerating session identifier.");
+		$oldSessionId = $this->_sessionId;
+		if (($_COOKIE[$this->_cookieName] ?? null) === $oldSessionId) {
+			// the browser has the previous identifier: its session is kept for a short time
+			$cacheData = [
+				'_magic' => 'Ax',
+				'data'   => $this->_data,
+			];
+			$this->_cache->set("sess:$oldSessionId", $cacheData, $this->_getStorageOptions(self::REPLACED_DURATION));
+		} else {
+			// the browser never received the previous identifier
+			$this->_cache->set("sess:$oldSessionId", null);
+		}
+		// creation of the new session ID, using a cryptographically secure pseudo-random generator
+		$this->_sessionId = bin2hex(random_bytes(16));
+		// store the data under the new identifier, and send the new cookie
+		$this->_cookieSent = false;
+		$this->_storeData();
+		return (true);
+	}
 	/** Delete all data in the current session. */
 	public function clean() : void {
 		TµLog::log('Temma/Base', 'DEBUG', "Cleaning session.");
@@ -274,7 +331,7 @@ class Session implements \ArrayAccess {
 			'_magic' => 'Ax',
 			'data'   => $this->_data,
 		];
-		$this->_cache->set('sess:' . $this->_sessionId, $cacheData, $this->_duration);
+		$this->_cache->set('sess:' . $this->_sessionId, $cacheData, $this->_getStorageOptions($this->_duration));
 		// send the cookie to the browser
 		$this->sendCookie();
 	}
@@ -451,6 +508,19 @@ class Session implements \ArrayAccess {
 	}
 
 	/* ********** PRIVATE METHODS ********** */
+	/**
+	 * Return the options given to the data source when a session is written: the lifetime of the session (used by
+	 * the data sources which manage a data lifetime), and the permissions of the written file (used by the File
+	 * data source: session files are restricted to their owner).
+	 * @param	?int	$duration	Lifetime of the session, in seconds.
+	 * @return	array	The options.
+	 */
+	private function _getStorageOptions(?int $duration) : array {
+		return ([
+			'expiration'  => $duration ?? 0,
+			'permissions' => 0600,
+		]);
+	}
 	/**
 	 * Compute the domain of the session cookie, for sessions stored in a data source.
 	 * If no domain was given, the level 1 domain name of the current host is used (the last two labels of

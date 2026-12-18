@@ -714,7 +714,7 @@ $cached = new \Temma\Auth\Sso\Providers\Oidc('idp', $credentials + ['issuer' => 
 getIdentity($cached, tokenRoute(claims()));
 $cacheKey = 'temma-sso-discovery:' . hash('sha256', ISSUER);
 check('discovery document stored in the "cache" data source, for 24 hours', ($cache->data[$cacheKey]['token_endpoint'] ?? null) === BASE_URL . '/token' &&
-      ($cache->data["$cacheKey:ttl"] ?? null) === 86400);
+      ($cache->data["$cacheKey:ttl"] ?? null) === ['expiration' => 86400]);
 requests();
 $cached = new \Temma\Auth\Sso\Providers\Oidc('idp', $credentials + ['issuer' => ISSUER], $cachedLoader);
 $identity = getIdentity($cached, tokenRoute(claims()));
