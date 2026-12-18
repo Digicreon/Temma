@@ -430,6 +430,7 @@ print(TµAnsi::bold("Identity normalization\n"));
 $identity = new TµSsoIdentity('idp', 'user-1', ' alice@example.com ', true, ' Alice ', 'https://cdn.example.com/a.png', ['sub' => 'user-1']);
 check('valid identity: values kept (and trimmed)', $identity->provider === 'idp' && $identity->subject === 'user-1' && $identity->email === 'alice@example.com' &&
       $identity->emailVerified === true && $identity->name === 'Alice' && $identity->avatar === 'https://cdn.example.com/a.png' && $identity->claims === ['sub' => 'user-1']);
+check('email address converted to lower case', (new TµSsoIdentity('idp', 'user-1', ' Alice.Liddell@Example.COM ', true))->email === 'alice.liddell@example.com');
 $identity = new TµSsoIdentity('idp', 'user-1', 'not an email', true, '', 'javascript:alert(1)');
 check('invalid email address: null, and not verified', $identity->email === null && $identity->emailVerified === false);
 check('empty name: null', $identity->name === null);
@@ -1060,6 +1061,12 @@ check('other identity of the same provider with the same email address: linked t
 $result = ssoFlow($closed, 'github', fn() => $githubRoutes(['id' => 42, 'login' => 'bob'], [['email' => 'bob@example.com', 'primary' => true, 'verified' => true]]));
 check('identity of another provider (GitHub) with the same email address: linked', $result['userId'] == $bobId &&
       $db->queryOne("SELECT user_id FROM AuthIdentity WHERE provider = 'github' AND subject = '42'", 'user_id') == $bobId);
+$result = ssoFlow($closed, 'idp', oidcLogin(['sub' => 'user-bob-3', 'email' => 'BOB@Example.com']));
+check('email address given with another case: linked to the existing user, stored in lower case', $result['userId'] == $bobId &&
+      $db->queryOne('SELECT email FROM AuthIdentity WHERE subject = ' . $db->quote('user-bob-3'), 'email') === 'bob@example.com');
+$result = ssoFlow($open, 'idp', oidcLogin(['sub' => 'user-upper', 'email' => 'New.User@Example.COM']));
+check('registration: email address of the user stored in lower case', $result['userId'] !== null &&
+      $db->queryOne('SELECT email FROM User WHERE id = ' . (int)$result['userId'], 'email') === 'new.user@example.com');
 hookCalls();
 $result = ssoFlow($closed, 'idp', oidcLogin(['sub' => 'user-carol', 'email' => 'carol@example.com']));
 check('unknown identity, unknown user, registration disabled: refused with the "ssoNoAccount" status', $result['userId'] === null && $result['status'] === 'ssoNoAccount' &&

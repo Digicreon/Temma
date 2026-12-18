@@ -14,15 +14,16 @@ use \Temma\Exceptions\Application as TµApplicationException;
 /**
  * Identity of a user, as returned by an SSO provider.
  *
- * The given values are normalized: an invalid email address is replaced by null (and is then
- * not verified), as well as an empty name or an avatar which is not an HTTP(S) URL.
+ * The given values are normalized: the email address is converted to lower case, an invalid one
+ * is replaced by null (and is then not verified), as well as an empty name or an avatar which is
+ * not an HTTP(S) URL.
  */
 class Identity {
 	/** Name of the provider, as defined in the configuration (not its type). */
 	public readonly string $provider;
 	/** Stable identifier of the user at the provider (printable ASCII characters, 255 at most). */
 	public readonly string $subject;
-	/** Email address of the user, null if the provider gave none or an invalid one. */
+	/** Email address of the user (in lower case), null if the provider gave none or an invalid one. */
 	public readonly ?string $email;
 	/** True if the provider certifies that the user owns the email address. */
 	public readonly bool $emailVerified;
@@ -49,8 +50,8 @@ class Identity {
 		// identifier: printable ASCII characters, without leading or trailing space
 		if (!preg_match('/^[\x21-\x7E]([\x20-\x7E]{0,253}[\x21-\x7E])?$/D', $subject))
 			throw new TµApplicationException("SSO provider '$provider': invalid user identifier.", TµApplicationException::AUTHENTICATION);
-		// email address
-		$email = trim($email ?? '');
+		// email address (in lower case)
+		$email = mb_strtolower(trim($email ?? ''));
 		if (filter_var($email, FILTER_VALIDATE_EMAIL) === false || mb_strlen($email, 'ascii') > 255)
 			$email = null;
 		// name

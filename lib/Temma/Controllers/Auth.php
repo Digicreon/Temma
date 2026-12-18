@@ -174,12 +174,15 @@ use \Temma\Utils\Email as TµEmail;
  * "identityDao" key.
  * The identities of a user must be removed with the user (it's the purpose of the foreign key):
  * an identity left behind would give access to another user created later with the same
- * identifier. With SQLite, foreign keys are enforced only if "PRAGMA foreign_keys = ON" is executed.
+ * identifier. With SQLite, the foreign keys are enforced on the connections opened by Temma's SQL
+ * data source, not on the ones opened by other tools unless "PRAGMA foreign_keys = ON" is executed.
  *
  * The first time an identity is used, it is linked to the user who has the same email address
  * (created if needed, when the registration is enabled), only if the provider certifies that the
  * address is verified. Afterwards the user is found from the identity, whatever its email address;
  * the email address of the user is never updated from the provider.
+ *
+ * Email addresses are stored and compared in lower case (magic link and SSO).
  */
 class Auth extends \Temma\Web\Plugin {
 	/** Constant: default maximum number of authentication attempts per hour. */
@@ -320,7 +323,9 @@ class Auth extends \Temma\Web\Plugin {
 		}
 		// create DAO objects
 		$this->_createDao();
-		// search the user
+		// search the user (email addresses are stored and compared in lower case; the anti-robot
+		// hash above is computed from the address as it was typed)
+		$email = mb_strtolower($email);
 		$criteria = $this->_userDao->criteria()->equal('email', $email);
 		$user = $this->_userDao->get($criteria);
 		if (!isset($user['id'])) {

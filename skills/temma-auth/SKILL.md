@@ -43,6 +43,9 @@ CREATE TABLE AuthToken (
 ) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
 ```
 
+Email addresses are stored and compared in lower case (login form, SSO, `User` command):
+lower-case the address too when the application writes in `User.email` itself.
+
 **Roles** describe what users are (admin, writer...); **services** describe which modules
 they can access. Table/field names are remappable under `x-security` → `auth` (`userData`
 and `tokenData` arrays).
@@ -137,10 +140,9 @@ Google for `@gmail.com` and Workspace accounts; Microsoft for a single tenant, p
 accounts, or with the `xms_edov` optional claim; GitHub for a verified primary address;
 others with `email_verified`. `User.email` is never updated from the provider;
 `AuthIdentity.email` keeps the last address given by the provider (informative).
-Identities must be removed with their user (the foreign key does it; SQLite enforces it only
-with `PRAGMA foreign_keys = ON`): an identity left behind would log in a later user who gets
-the same identifier. The user search by email follows the collation of `User.email`: keep
-it case-insensitive, providers don't always send lower-case addresses.
+Identities must be removed with their user (the foreign key does it; with SQLite, on the
+connections opened by Temma's SQL data source, elsewhere only after `PRAGMA foreign_keys = ON`):
+an identity left behind would log in a later user who gets the same identifier.
 
 Failures redirect to the login page with the `__authStatus` flash variable: `ssoCancelled`
 (refused by the user), `ssoEmail` (no certified address for a first connection),
