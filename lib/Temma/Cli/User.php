@@ -113,8 +113,9 @@ class User extends \Temma\Web\Controller {
 	                     ?string $dateLastLoginFrom=null, ?string $dateLastLoginTo=null,
 	                     ?string $dateLastAccessFrom=null, ?string $dateLastAccessTo=null, string $sort='id') {
 		$criteria = $this->_userDao->criteria();
+		// email addresses are stored in lower case
 		if ($email)
-			$criteria->like('email', "$email%");
+			$criteria->like('email', mb_strtolower($email) . '%');
 		if ($name)
 			$criteria->like('name', "$name%");
 		if ($role)
@@ -161,7 +162,7 @@ class User extends \Temma\Web\Controller {
 	}
 	/**
 	 * Add a new user.
-	 * @param	string	$email		Email address.
+	 * @param	string	$email		Email address (stored in lower case).
 	 * @param	?string	$name		(optional) User name.
 	 * @param	?string	$roles		(optional) User role(s).
 	 * @param	?string	$services	(optional) User service(s).
@@ -169,7 +170,7 @@ class User extends \Temma\Web\Controller {
 	public function add(string $email, ?string $name=null, ?string $roles=null, ?string $services=null) {
 		$data = [
 			'date_creation' => date('c'),
-			'email'         => $email,
+			'email'         => mb_strtolower(trim($email)),
 		];
 		if (isset($name))
 			$data['name'] = $name;
@@ -195,7 +196,7 @@ class User extends \Temma\Web\Controller {
 		if ($id)
 			$this->_userDao->remove($id);
 		else
-			$this->_userDao->remove($this->_userDao->criteria()->equal('email', $email));
+			$this->_userDao->remove($this->_userDao->criteria()->equal('email', mb_strtolower(trim($email))));
 		print(TµAnsi::color('green', "Done\n"));
 	}
 }
