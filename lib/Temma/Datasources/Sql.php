@@ -106,6 +106,10 @@ use \Temma\Exceptions\Database as TµDatabaseException;
  * Statements created by prepare() are not concerned. The state of the session (variables, temporary tables, locks)
  * is lost with the connection.
  *
+ * Foreign keys (SQLite): SQLite doesn't enforce foreign key constraints by default. They are enabled each time a
+ * connection is opened ("PRAGMA foreign_keys = ON"), so SQLite behaves like the other engines: a row can't reference
+ * a missing row, and the "ON DELETE" / "ON UPDATE" actions are executed.
+ *
  * For use as a regular datasource (key-value mode, available with MySQL/MariaDB, PostgreSQL and SQLite),
  * you must create a table named 'TemmaData'. Keys are case-sensitive. With MySQL/MariaDB, keys must
  * be ASCII strings (the 'key' column uses the ASCII character set).
@@ -260,6 +264,9 @@ class Sql extends \Temma\Base\Datasource {
 				}
 			}
 			$this->_db = new \PDO($pdoDsn, $this->_login, $this->_password);
+			// SQLite: foreign keys are not enforced by default, and the setting is not stored in the database file
+			if ($this->_isSqlite())
+				$this->_db->exec('PRAGMA foreign_keys = ON');
 		} catch (\Exception $e) {
 			throw new \Temma\Exceptions\Database("SQL Database connection error: " . $e->getMessage(), \Temma\Exceptions\Database::CONNECTION);
 		}

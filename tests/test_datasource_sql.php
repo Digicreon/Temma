@@ -106,6 +106,31 @@ check('quote() on a disabled data source: same results for false and null, witho
 	        $disabled->quoteNull(null) === 'NULL' && $disabled->quoteNull('text') === "'text'");
 });
 
+print("\n" . TµAnsi::bold("Foreign keys (SQLite)\n"));
+$db->exec('CREATE TABLE comment (id INTEGER PRIMARY KEY, article_id INTEGER NOT NULL REFERENCES article (id) ON DELETE CASCADE, content TEXT)');
+check('foreign keys are enabled on the connection', function() use ($db) {
+	return ((int)$db->queryOne('PRAGMA foreign_keys', 'foreign_keys') === 1);
+});
+check('a row which references a missing row is refused', function() use ($db) {
+	try {
+		$db->exec("INSERT INTO comment (article_id, content) VALUES (999, 'Orphan')");
+	} catch (\Exception $e) {
+		return ((int)$db->queryOne('SELECT COUNT(*) AS nbr FROM comment', 'nbr') === 0);
+	}
+	return (false);
+});
+check('ON DELETE CASCADE removes the linked rows', function() use ($db) {
+	$db->exec("INSERT INTO comment (article_id, content) VALUES (3, 'Linked'), (2, 'Kept')");
+	$db->exec('DELETE FROM article WHERE id = 3');
+	return ($db->queryAll('SELECT article_id FROM comment', null, 'article_id') == [2]);
+});
+check('foreign keys are enabled again after a reconnection', function() {
+	$other = \Temma\Datasources\Sql::factory('sqlite::memory:');
+	$other->connect();
+	$other->reconnect();
+	return ((int)$other->queryOne('PRAGMA foreign_keys', 'foreign_keys') === 1);
+});
+
 // summary
 print("\n");
 if ($failed) {
