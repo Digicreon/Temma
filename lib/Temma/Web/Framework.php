@@ -585,10 +585,13 @@ class Framework {
 	}
 	/**
 	 * Execute a plugin.
+	 * The method dedicated to the type of plugin is called (preplugin() or postplugin()) if the plugin has it;
+	 * otherwise its generic plugin() method is called. These methods may be defined by the plugin object or
+	 * inherited from one of its parents (the empty methods of \Temma\Web\Plugin are never called).
 	 * @param	string	$pluginName	Name of the plugin object.
 	 * @param	string	$pluginType	Type of plugin ('pre' or 'post').
 	 * @return	int	Plugin execution status.
-	 * @throws	\Temma\Exceptions\Http	If the plugin doesn't exist.
+	 * @throws	\Temma\Exceptions\Http	If the plugin doesn't exist, is not a plugin object, or has no method to execute.
 	 * @throws	\Temma\Exceptions\Flow	If the plugin throws a Flow exception.
 	 */
 	private function _execPlugin(string $pluginName, string $pluginType) : ?int {
@@ -615,12 +618,10 @@ class Framework {
 			TµLog::log('Temma/Web', 'ERROR', "Plugin '$pluginName' is not a subclass of \\Temma\\Web\\Plugin.");
 			throw new TµHttpException("Plugin '$pluginName' is not a subclass of \\Temma\\Web\\Plugin.", 500);
 		}
-		// define the plugin method that must be called
-		$reflector = new \ReflectionMethod($pluginName, $methodName);
-		if ($reflector->getDeclaringClass()->getName() !== ltrim($pluginName, '\\')) {
+		// define the plugin method that must be called: the one dedicated to the type of plugin, or the generic one
+		if (!$this->_hasPluginMethod($pluginName, $methodName)) {
 			$methodName = self::PLUGINS_PLUGIN_METHOD;
-			$reflector = new \ReflectionMethod($pluginName, $methodName);
-			if ($reflector->getDeclaringClass()->getName() !== ltrim($pluginName, '\\')) {
+			if (!$this->_hasPluginMethod($pluginName, $methodName)) {
 				TµLog::log('Temma/Web', 'ERROR', "Plugin '$pluginName' has no executable '$pluginType' method.");
 				throw new TµHttpException("Plugin '$pluginName' has no executable '$pluginType' method.", 500);
 			}
@@ -632,6 +633,17 @@ class Framework {
 		// plugin execution
 		$pluginReturn = $plugin->$methodName();
 		return ($pluginReturn);
+	}
+	/**
+	 * Tell if a plugin has an executable plugin method: a method defined by the plugin object itself or inherited
+	 * from one of its parents, but not one of the empty methods of \Temma\Web\Plugin.
+	 * @param	string	$pluginName	Name of the plugin object (subclass of \Temma\Web\Plugin).
+	 * @param	string	$methodName	Name of the method ('preplugin', 'postplugin' or 'plugin').
+	 * @return	bool	True if the method can be executed.
+	 */
+	private function _hasPluginMethod(string $pluginName, string $methodName) : bool {
+		$reflector = new \ReflectionMethod($pluginName, $methodName);
+		return ($reflector->getDeclaringClass()->getName() !== \Temma\Web\Plugin::class);
 	}
 
 	/* ********** ACTION ********** */

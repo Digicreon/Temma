@@ -32,6 +32,9 @@ Method resolution:
 - `plugin()` is called whether the class is used as a pre- or post-plugin;
 - if `preplugin()` exists, it is preferred when running in the pre-plugin chain;
 - if `postplugin()` exists, it is preferred in the post-plugin chain.
+- these methods may be defined by the plugin class or inherited from a parent class (a
+  plugin can extend another plugin without redefining them); a plugin which has neither
+  the dedicated method nor `plugin()` raises a 500 error.
 
 Plugins communicate with each other and with the controller through template variables.
 They control the execution flow with the same return values as actions (`self::EXEC_STOP`,
