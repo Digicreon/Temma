@@ -73,8 +73,13 @@ Method form, richer:
 - **Connection** (rarely needed, connections are lazy): `connect()`, `reconnect()`,
   `disconnect()`.
 
-The `$options` parameter is source-specific (TTL in seconds for Redis/Memcache, an
-options array for S3...). The killer feature of `get()`/`read()` is the **callback
+The `$options` parameter is source-specific (TTL in seconds for Redis/Memcache, file
+permissions for File, an options array for S3...). Every data source accepts an
+associative array with an `expiration` key (lifetime in seconds): Redis and Memcache
+use it, the sources without data lifetime (File, Sql, S3...) ignore it. So code which
+doesn't know the type of its data source writes
+`$source->set($key, $value, ['expiration' => 3600])`. File reads its permissions from
+the `permissions` key of this array (`['permissions' => 0600]`). The killer feature of `get()`/`read()` is the **callback
 fallback**, perfect for cache-aside:
 
 ```php

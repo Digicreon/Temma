@@ -309,7 +309,9 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 	 * Squeleton method for a writer method implemented by derived classes.
 	 * @param	string	$key		Key of the new data.
 	 * @param	string	$value		Value of the data.
-	 * @param	mixed	$options	(optional) Options (like expiration duration).
+	 * @param	mixed	$options	(optional) Options, which depend on the data source. Every data source accepts an
+	 *					associative array with an "expiration" key (lifetime of the data, in seconds),
+	 *					ignored by the data sources which don't manage a data lifetime.
 	 * @return	mixed	Implementation-dependent.
 	 * @throws 	\Temma\Exceptions\Database	Always throws an exception.
 	 */
@@ -351,7 +353,9 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 	 * Squeleton method for a setter method (reading from a local file) implemented by derived classes.
 	 * @param	string	$key		Key of the new data.
 	 * @param	string	$localPath	Path to the local file.
-	 * @param	mixed	$options	(optional) Options (like expiration duration).
+	 * @param	mixed	$options	(optional) Options, which depend on the data source. Every data source accepts an
+	 *					associative array with an "expiration" key (lifetime of the data, in seconds),
+	 *					ignored by the data sources which don't manage a data lifetime.
 	 * @return	mixed	Implementation-dependent (the value returned by write()). False if the data source is disabled.
 	 * @throws	\Temma\Exceptions\IO	If the local file is not readable.
 	 */
@@ -366,7 +370,9 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 	/**
 	 * Multiple copyTo.
 	 * @param	array	$data		Associative array with keys and the associated source file's path.
-	 * @param	mixed	$options	(optional) Options (like expiration duration).
+	 * @param	mixed	$options	(optional) Options, which depend on the data source. Every data source accepts an
+	 *					associative array with an "expiration" key (lifetime of the data, in seconds),
+	 *					ignored by the data sources which don't manage a data lifetime.
 	 * @return	int	The number of stored data.
 	 */
 	public function mCopyTo(array $data, mixed $options=null) : int {
@@ -452,7 +458,9 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 	 * If the data source is disabled, nothing is done and false is returned.
 	 * @param	string	$key		Key of the new data.
 	 * @param	mixed	$value		Value of the data. Remove the data if null.
-	 * @param	mixed	$options	(optional) Options (like expiration duration).
+	 * @param	mixed	$options	(optional) Options, which depend on the data source. Every data source accepts an
+	 *					associative array with an "expiration" key (lifetime of the data, in seconds),
+	 *					ignored by the data sources which don't manage a data lifetime.
 	 * @return	mixed	Implementation-dependent (the value returned by write()). False if the data source is disabled.
 	 */
 	public function set(string $key, mixed $value=null, mixed $options=null) : mixed {
@@ -470,7 +478,9 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 	 *   (message queues, messaging services...), they are skipped. In both cases, they are not counted.
 	 * - A value whose writing raises an exception (or which can't be JSON-encoded) is skipped and not counted.
 	 * @param	array	$data		Associative array with keys and their associated values.
-	 * @param	mixed	$options	(optional) Options (like expiration duration).
+	 * @param	mixed	$options	(optional) Options, which depend on the data source. Every data source accepts an
+	 *					associative array with an "expiration" key (lifetime of the data, in seconds),
+	 *					ignored by the data sources which don't manage a data lifetime.
 	 * @return	int	The number of set data. 0 if the data source is disabled.
 	 */
 	public function mSet(array $data, mixed $options=null) : int {
@@ -578,6 +588,20 @@ abstract class Datasource implements \ArrayAccess, \Countable {
 			TµLog::log('Temma/Base', 'INFO', "Unable to write file '$path'.");
 			throw new \Temma\Exceptions\IO("Unable to write file '$path'.", \Temma\Exceptions\IO::UNWRITABLE);
 		}
+	}
+	/**
+	 * Extract the lifetime of a data from the options given to a writing method (write(), set(), mWrite(), mSet()...).
+	 * The options may be an associative array with an "expiration" key, or the lifetime itself.
+	 * Every data source accepts an "expiration" key in its array of options: the data sources which manage a data
+	 * lifetime use it, the other ones ignore it. So a code which doesn't know the type of its data source can always
+	 * give `['expiration' => $seconds]`.
+	 * @param	mixed	$options	The options.
+	 * @return	int	The lifetime in seconds. 0 if no lifetime was given (or if it is not a number).
+	 */
+	static protected function _getExpirationOption(mixed $options) : int {
+		if (is_array($options))
+			$options = $options['expiration'] ?? 0;
+		return (is_numeric($options) ? (int)$options : 0);
 	}
 	/**
 	 * JSON-encode a value which is stored in (or sent through) a data source. Every data source must encode its data

@@ -6,9 +6,9 @@
  * - "falsy" values (0, "0", false, "", []) are not taken for missing values;
  * - mGet()/mRead() return the user keys, with null for missing keys;
  * - mRemove() removes the given keys; clear() invalidates a group of keys;
- * - mSet()/mWrite() store data with an expiration, remove the keys associated to null, and return the number
- *   of written data (removed keys are not counted); mWrite() converts numbers to strings and skips the other
- *   non-string values;
+ * - mSet()/mWrite() store data with an expiration (number of seconds or array of options), remove the keys
+ *   associated to null, and return the number of written data (removed keys are not counted); mWrite() converts
+ *   numbers to strings and skips the other non-string values;
  * - isSet() returns false when the server is not reachable;
  * - a string default value is never called as a function;
  * - a disabled datasource behaves like an always-empty cache (default value or callback result returned, mGet() and
@@ -20,7 +20,7 @@
  * (e.g. "memcache://localhost:11211"; the super-prefix "temma-test" is added if the DSN has none). They use keys
  * starting with "temma-test-<pid>-", and groups (see setPrefix()) named "temma-test-<pid>-...". All the created
  * keys are removed at the end, including the salt keys of the groups and the keys invalidated by clear().
- * The expiration test waits 2 seconds.
+ * Each of the two expiration tests waits 2 seconds.
  */
 
 require_once(__DIR__ . '/../lib/Temma/Base/Autoload.php');
@@ -269,11 +269,24 @@ if (!$dsn) {
 			return (($before === ["{$prefix}exp1" => 'value', "{$prefix}exp2" => 'value', "{$prefix}exp3" => 'value']) &&
 			        ($after === ["{$prefix}exp1" => null, "{$prefix}exp2" => null, "{$prefix}exp3" => null]));
 		});
+		check('set(), write() and mSet(): expiration given in an array of options', function() use ($cache, $prefix) {
+			$cache->set("{$prefix}exp4", 'value', ['expiration' => 1]);
+			$cache->write("{$prefix}exp5", 'value', ['expiration' => 1]);
+			$cache->mSet(["{$prefix}exp6" => 'value'], ['expiration' => 1]);
+			// array of options without "expiration" key: default expiration
+			$cache->set("{$prefix}exp7", 'value', ['permissions' => 0600]);
+			$keys = ["{$prefix}exp4", "{$prefix}exp5", "{$prefix}exp6", "{$prefix}exp7"];
+			$before = $cache->mGet($keys);
+			sleep(2);
+			$after = $cache->mGet($keys);
+			return (($before === array_fill_keys($keys, 'value')) &&
+			        ($after === ["{$prefix}exp4" => null, "{$prefix}exp5" => null, "{$prefix}exp6" => null, "{$prefix}exp7" => 'value']));
+		});
 	} finally {
 		// keys created without group
 		$cache->setPrefix();
 		$keys = ['read-cb', 'read-default', 'get-null', 'disabled', 'a', 'b', 'c', 'w1', 'w2', 'w3', 'w4', 'w5', 'c1', 'c4',
-		         'outside', 'exp1', 'exp2', 'exp3'];
+		         'outside', 'exp1', 'exp2', 'exp3', 'exp4', 'exp5', 'exp6', 'exp7'];
 		foreach ($falsy as $name => $value)
 			$keys[] = "falsy-$name";
 		$cache->mRemove(array_map(fn($key) => ($prefix . $key), $keys));

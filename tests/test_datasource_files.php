@@ -4,7 +4,8 @@
 /**
  * Validation script for the management of local files by data sources:
  * - copyFrom() of the base class and of the File data source (the local file was rejected when it didn't exist yet);
- * - File data source: DSN parsing, umask, creation of files and directories by write() and copyTo(),
+ * - File data source: DSN parsing, umask, creation of files and directories by write() and copyTo(), permissions
+ *   given as an integer, a string or an array of options (whose "expiration" key is ignored),
  *   files management like S3 (recursive search, only files, empty directories removed);
  * - File data source: paths normalisation (backslashes, '.' segments, repeated slashes), and rejection of the paths
  *   which could reach a file outside of the root path ('..' segments, null bytes) by all the methods.
@@ -122,12 +123,26 @@ check("write(): existing file",
       !exception(fn() => $file->write('sub/dir/new.txt', 'New data')) && content("$tmpPath/root/sub/dir/new.txt") === 'New data');
 check("write(): permissions",
       !exception(fn() => $file->write('perm.txt', 'Data', 0640)) && permissions("$tmpPath/root/perm.txt") === 0640);
+check("write(): permissions given as a string of octal digits",
+      !exception(fn() => $file->write('perm-string.txt', 'Data', '640')) && permissions("$tmpPath/root/perm-string.txt") === 0640);
+check("write() and set(): permissions given in an array of options",
+      !exception(fn() => $file->write('perm-array.txt', 'Data', ['permissions' => 0640])) && permissions("$tmpPath/root/perm-array.txt") === 0640 &&
+      !exception(fn() => $file->set('perm-set.txt', ['a' => 1], ['permissions' => '600', 'expiration' => 3600])) &&
+      permissions("$tmpPath/root/perm-set.txt") === 0600 && $file->get('perm-set.txt') === ['a' => 1]);
+check("write(): an array of options without permissions is accepted (its \"expiration\" key is ignored)",
+      !exception(fn() => $file->write('expiration.txt', 'Data', ['expiration' => 300])) && permissions("$tmpPath/root/expiration.txt") === permissions("$tmpPath/root/sub/dir/new.txt") &&
+      !exception(fn() => $file->write('expiration.txt', 'New data', ['expiration' => 300])) && content("$tmpPath/root/expiration.txt") === 'New data');
+check("write(): invalid permissions are refused",
+      exception(fn() => $file->write('perm-invalid.txt', 'Data', '9z')) && exception(fn() => $file->write('perm-invalid.txt', 'Data', ['permissions' => 1.5])));
 $file['array/new.txt'] = 'Data';
 check("array syntax: new file in a new directory",
       is_file("$tmpPath/root/array/new.txt") && $file['array/new.txt'] === 'Data');
 check("copyTo(): new file in new directories, with permissions",
       !exception(fn() => $file->copyTo('copy/dir/new.txt', "$tmpPath/root/source.txt", 0640)) &&
       content("$tmpPath/root/copy/dir/new.txt") === 'File content' && permissions("$tmpPath/root/copy/dir/new.txt") === 0640);
+check("copyTo(): permissions given in an array of options",
+      !exception(fn() => $file->copyTo('copy/array.txt', "$tmpPath/root/source.txt", ['permissions' => 0640, 'expiration' => 300])) &&
+      permissions("$tmpPath/root/copy/array.txt") === 0640);
 // files management like S3: recursive search, only files, empty directories removed
 $search = \Temma\Datasources\File::factory("file://$tmpPath/search");
 $search['dir/b.txt'] = 'B';

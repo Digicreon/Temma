@@ -16,6 +16,7 @@
  * - the data of the keys, lists, hashes and sorted sets are JSON-encoded without escaping the UTF-8 characters, and
  *   the elements of the lists and sorted sets are found by their value; mSet() ignores the values which can't be
  *   JSON-encoded;
+ * - the expiration of the keys is given as a number of seconds or in an array of options;
  * - with a base which is not a number, the commands throw an exception (they are not executed on the base 0);
  * - when the server has reached its maximum number of clients, the commands throw an exception, also with the base 0.
  */
@@ -169,6 +170,23 @@ check("rPush() and hSetNx(): the UTF-8 characters are not escaped either",
 check("mSet() ignores the values which can't be JSON-encoded, and writes the other ones",
       ($redis->mSet(['mset-first' => 'a', 'mset-invalid' => "\xff", 'mset-last' => ['b']]) === 2) &&
       ($redis->mGet(['mset-first', 'mset-invalid', 'mset-last']) === ['mset-first' => 'a', 'mset-invalid' => null, 'mset-last' => ['b']]));
+// expiration given as a number of seconds or in an array of options
+$redis->set('ttl-int', 'a', 600);
+$redis->set('ttl-array', 'a', ['expiration' => 600]);
+$redis->write('ttl-write', 'a', ['expiration' => 600]);
+$redis->set('ttl-none', 'a');
+$redis->set('ttl-other', 'a', ['permissions' => 0600]);
+$isNear = fn(int $ttl) : bool => ($ttl > 590 && $ttl <= 600);
+check("set() and write(): expiration given as a number of seconds or in an array of options",
+      $isNear($direct->ttl('ttl-int')) && $isNear($direct->ttl('ttl-array')) && $isNear($direct->ttl('ttl-write')));
+check("set(): no expiration by default, nor with an array of options without \"expiration\" key",
+      ($direct->ttl('ttl-none') === -1) && ($direct->ttl('ttl-other') === -1));
+$redis->mSet(['ttl-mset1' => 'a', 'ttl-mset2' => 'b'], ['expiration' => 600]);
+$redis->mWrite(['ttl-mwrite' => 'a'], ['expiration' => 600]);
+check("mSet() and mWrite(): expiration given in an array of options",
+      $isNear($direct->ttl('ttl-mset1')) && $isNear($direct->ttl('ttl-mset2')) && $isNear($direct->ttl('ttl-mwrite')));
+$redis->get('ttl-callback', fn() => 'a', ['expiration' => 600]);
+check("get() with a callback: expiration given in an array of options", $isNear($direct->ttl('ttl-callback')));
 // base which is not a number (object created without the factory): the commands are not executed on the base 0
 $invalidBase = new \Temma\Datasources\Redis($socket, 'abc');
 $invalidBaseErrors = 0;

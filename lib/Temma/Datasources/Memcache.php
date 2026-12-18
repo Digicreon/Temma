@@ -49,6 +49,7 @@ use \Temma\Base\Log as TµLog;
  *
  * // add a variable with a 1 hour expiration (24 hours by default)
  * $cache->set('variable name', $data, 3600);
+ * $cache->set('variable name', $data, ['expiration' => 3600]);
  *
  * // remove variable from cache
  * unset($cache['variable name']);
@@ -297,7 +298,7 @@ class Memcache extends \Temma\Base\Datasource implements \ArrayAccess {
 	 *						If scalar: the value is returned (numbers are converted to strings).
 	 *						If callback: the value returned by the function (a string, a number or null)
 	 *						is stored in the cache (unless it is null), and returned.
-	 * @param	mixed	$expire			(optional) Expiration duration, in seconds. If it is set to zero (or if it's not given),
+	 * @param	mixed	$expire			(optional) Expiration duration, in seconds (or associative array with an "expiration" key). If it is set to zero (or if it's not given),
 	 *						it will be set to the default expiration (24 hours). If it is set to -1 or a value greater
 	 *						than 2592000 (30 days), it will be set to 30 days. Only used if a callback is given.
 	 * @return	?string	The data fetched from the cache (or the default value), or null.
@@ -332,7 +333,7 @@ class Memcache extends \Temma\Base\Datasource implements \ArrayAccess {
 	 * Add a string in cache.
 	 * @param	string	$key		Index key.
 	 * @param	?string	$value		(optional) Data value. The data is deleted if the value is not given or if it is null.
-	 * @param	mixed	$options	(optional) Expiration duration, in seconds. If it is set to zero (or if it's not given),
+	 * @param	mixed	$options	(optional) Expiration duration, in seconds (or associative array with an "expiration" key). If it is set to zero (or if it's not given),
 	 *					it will be set to the default expiration (24 hours). If it is set to -1 or a value greater
 	 *					than 2592000 (30 days), it will be set to 30 days.
 	 * @return	bool	True, or false if the datasource is disabled.
@@ -344,7 +345,7 @@ class Memcache extends \Temma\Base\Datasource implements \ArrayAccess {
 	 * Multiple write of strings. Numbers are converted to strings; other values (arrays, objects, booleans)
 	 * are skipped and not counted.
 	 * @param	array	$data	Associative array with keys and their associated values. Keys associated to null are removed.
-	 * @param	mixed	$expire	(optional) Expiration duration, in seconds. If it is set to zero (or if it's not given),
+	 * @param	mixed	$expire	(optional) Expiration duration, in seconds (or associative array with an "expiration" key). If it is set to zero (or if it's not given),
 	 *				it will be set to the default expiration (24 hours). If it is set to -1 or a value greater
 	 *				than 2592000 (30 days), it will be set to 30 days.
 	 * @return	int	The number of written data (removed keys are not counted).
@@ -383,7 +384,7 @@ class Memcache extends \Temma\Base\Datasource implements \ArrayAccess {
 	 *						If it is not a callback: the value is returned.
 	 *						If callback: the value returned by the function is stored in the cache
 	 *						(unless it is null), and returned.
-	 * @param	mixed	$expire			(optional) Expiration duration, in seconds. If it is set to zero (or if it's not given),
+	 * @param	mixed	$expire			(optional) Expiration duration, in seconds (or associative array with an "expiration" key). If it is set to zero (or if it's not given),
 	 *						it will be set to the default expiration (24 hours). If it is set to -1 or a value greater
 	 *						than 2592000 (30 days), it will be set to 30 days. Only used if a callback is given.
 	 * @return	mixed	The data fetched from the cache (or the default value), or null.
@@ -428,7 +429,7 @@ class Memcache extends \Temma\Base\Datasource implements \ArrayAccess {
 	 * Add data in cache.
 	 * @param	string	$key	Index key.
 	 * @param	mixed	$data	(optional) Data value. The data is deleted if the value is not given or if it is null.
-	 * @param	mixed	$expire	(optional) Expiration duration, in seconds. If it is set to zero (or if it's not given),
+	 * @param	mixed	$expire	(optional) Expiration duration, in seconds (or associative array with an "expiration" key). If it is set to zero (or if it's not given),
 	 *				it will be set to the default expiration (24 hours). If it is set to -1 or a value greater
 	 *				than 2592000 (30 days), it will be set to 30 days.
 	 * @return	bool	True, or false if the datasource is disabled.
@@ -450,7 +451,7 @@ class Memcache extends \Temma\Base\Datasource implements \ArrayAccess {
 	/**
 	 * Multiple set.
 	 * @param	array	$data	Associative array with keys and their associated values. Keys associated to null are removed.
-	 * @param	mixed	$expire	(optional) Expiration duration, in seconds. If it is set to zero (or if it's not given),
+	 * @param	mixed	$expire	(optional) Expiration duration, in seconds (or associative array with an "expiration" key). If it is set to zero (or if it's not given),
 	 *				it will be set to the default expiration (24 hours). If it is set to -1 or a value greater
 	 *				than 2592000 (30 days), it will be set to 30 days.
 	 * @return	int	The number of written data (removed keys are not counted).
@@ -497,12 +498,13 @@ class Memcache extends \Temma\Base\Datasource implements \ArrayAccess {
 	}
 	/**
 	 * Compute the expiration duration of a data.
-	 * @param	mixed	$expire	Expiration duration, in seconds. If it is not numeric or set to zero, the default expiration
-	 *				is used. If it is set to -1 or a value greater than 2592000 (30 days), it is set to 30 days.
+	 * @param	mixed	$expire	Expiration duration, in seconds, or associative array with an "expiration" key. If it is
+	 *				not numeric or set to zero, the default expiration is used. If it is set to -1 or a value
+	 *				greater than 2592000 (30 days), it is set to 30 days.
 	 * @return	int	The expiration duration.
 	 */
 	protected function _getExpiration(mixed $expire) : int {
-		$expire = is_numeric($expire) ? (int)$expire : 0;
+		$expire = self::_getExpirationOption($expire);
 		if (!$expire)
 			$expire = $this->_defaultExpiration;
 		if ($expire == -1 || $expire > 2592000)

@@ -68,6 +68,10 @@ use the dedicated skill mentioned for details.
   PHP sessions are host-only unless `cookieDomain` is set.
 - Never store secrets client-side; the Temma session lives server-side, keyed by cookie.
 - After privilege changes (login/logout), make sure stale session data is removed.
+- Session fixation: the `Auth` controller renews the session identifier when a user logs in.
+  A custom authentication must call `$this->_session->regenerateId()` **before** writing the
+  user in session. Sessions stored in a data source refuse identifiers they didn't create;
+  for native PHP sessions, set `session.use_strict_mode = 1` in `php.ini`.
 
 ## 6. Secrets and configuration
 

@@ -483,14 +483,16 @@ Best regards";
 		$this->_loader['\Temma\Utils\Email']->textMail($sender, $email, $subject, $message);
 	}
 	/**
-	 * Ends the authentication of a user: the user is stored in session, and redirected
-	 * to the URL they requested (or to the configured one).
+	 * Ends the authentication of a user: the session identifier is renewed, the user is stored
+	 * in session, and redirected to the URL they requested (or to the configured one).
 	 * @param	array	$currentUser	Data of the user.
 	 * @return	int	self::EXEC_HALT
 	 */
 	private function _login(array $currentUser) : int {
 		// update user last login
 		$this->_userDao->update($currentUser['id'], ['date_last_login' => date('c')]);
+		// renew the session identifier before the user is stored in session (protection against session fixation)
+		$this->_session?->regenerateId();
 		// store the user identifier in session
 		$currentUserId = $currentUser['id'] ?? null;
 		$this->_session['currentUserId'] = $currentUserId;

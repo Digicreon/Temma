@@ -32,6 +32,7 @@ use \Temma\Base\Log as TµLog;
  *
  * // add or update a file, giving its permissions
  * $file->set('path/to/file', $data, 0600);
+ * $file->set('path/to/file', $data, ['permissions' => 0600]);
  *
  * // add or update a file with raw data (written as is)
  * $file->write('path/to/file', $rawData);
@@ -238,7 +239,8 @@ class File extends \Temma\Base\Datasource {
 	 * @param	mixed	$defaultOrCallback	(optional) Default scalar value or function called if the data is not found.
 	 *						If scalar: the value is returned.
 	 *						If callback: the value returned by the function is stored in the data source, and returned.
-	 * @param	mixed	$options		(optional) Permissions used if the file is created.
+	 * @param	mixed	$options		(optional) Permissions used if the file is created (integer, string with octal
+	 *						digits, or associative array with a "permissions" key).
 	 * @return	?string	The data fetched from the file, or null.
 	 * @throws	\Temma\Exceptions\IO	If the file exists but can't be read, or if the path contains a '..' segment or a null byte.
 	 * @throws	\Temma\Exceptions\Database	If the default value or the value returned by the callback is not a string or a number.
@@ -268,7 +270,8 @@ class File extends \Temma\Base\Datasource {
 	 * @param	mixed	$defaultOrCallback	(optional) Default scalar value or function called if the data is not found.
 	 *						If scalar: the value is written in the local file.
 	 *						If callback: the value returned by the function is stored in the data source, and written in the file.
-	 * @param	mixed	$options		(optional) Permissions used if the file is created.
+	 * @param	mixed	$options		(optional) Permissions used if the file is created (integer, string with octal
+	 *						digits, or associative array with a "permissions" key).
 	 * @return	bool	True if the file exists (or if a default value was given) and has been written locally.
 	 * @throws	\Temma\Exceptions\IO	If the destination path is not writable, or if the path contains a '..' segment or a null byte.
 	 * @throws	\Temma\Exceptions\Database	If the default value or the value returned by the callback is not a string or a number.
@@ -299,7 +302,9 @@ class File extends \Temma\Base\Datasource {
 	 * Create or update a file from a stream of data.
 	 * @param	string	$path		File path.
 	 * @param	string	$data		Data value.
-	 * @param	mixed	$options	(optional) File permissions (integer, or string with octal digits).
+	 * @param	mixed	$options	(optional) File permissions (integer, or string with octal digits), or associative
+	 *					array with a "permissions" key (its other keys are ignored, like "expiration":
+	 *					files have no lifetime).
 	 * @return	bool	True, or false if the data source is disabled.
 	 * @throws	\Temma\Exceptions\IO	If the destination path is not writable, or if the path contains a '..' segment or a null byte.
 	 * @throws	\Exception		If an error occurs.
@@ -310,15 +315,7 @@ class File extends \Temma\Base\Datasource {
 		$path = $this->_cleanPath($path);
 		$fullPath = $this->_rootPath . '/' . $path;
 		// manage permissions
-		$permissions = null;
-		if ($options) {
-			if (is_int($options))
-				$permissions = $options;
-			else if (is_string($options))
-				$permissions = base_convert($options, 8, 10);
-			if ($permissions === null)
-				throw new \Exception("Bad permissions.");
-		}
+		$permissions = self::_getPermissions($options);
 		// create or update file (and its directory if needed), with the data source's umask
 		$oldUmask = umask($this->_umask);
 		try {
@@ -338,7 +335,9 @@ class File extends \Temma\Base\Datasource {
 	 * Create or update a file from a local file.
 	 * @param	string	$path		File path.
 	 * @param	string	$localPath	Path to the local file.
-	 * @param	mixed	$options	(optional) File permissions (integer, or string with octal digits).
+	 * @param	mixed	$options	(optional) File permissions (integer, or string with octal digits), or associative
+	 *					array with a "permissions" key (its other keys are ignored, like "expiration":
+	 *					files have no lifetime).
 	 * @return	bool	True, or false if the data source is disabled.
 	 * @throws	\Temma\Exceptions\IO	If the destination path is not writable, or if the path contains a '..' segment or a null byte.
 	 * @throws	\Exception		If an error occured.
@@ -348,15 +347,7 @@ class File extends \Temma\Base\Datasource {
 			return (false);
 		$path = $this->_cleanPath($path);
 		$fullPath = $this->_rootPath . '/' . $path;
-		$permissions = null;
-		if ($options) {
-			if (is_int($options))
-				$permissions = $options;
-			else if (is_string($options))
-				$permissions = base_convert($options, 8, 10);
-			if ($permissions === null)
-				throw new \Exception("Bad permissions.");
-		}
+		$permissions = self::_getPermissions($options);
 		// copy the file (and create its directory if needed), with the data source's umask
 		$oldUmask = umask($this->_umask);
 		try {
@@ -398,6 +389,24 @@ class File extends \Temma\Base\Datasource {
 			$segments[] = $segment;
 		}
 		return (implode('/', $segments));
+	}
+	/**
+	 * Extract the file permissions from the options given to a writing method.
+	 * @param	mixed	$options	The permissions (integer, or string with octal digits), or an associative array
+	 *					with a "permissions" key. The other keys of the array are ignored.
+	 * @return	?int	The permissions, or null if no permissions were given.
+	 * @throws	\Exception	If the permissions are not valid.
+	 */
+	static protected function _getPermissions(mixed $options) : ?int {
+		if (is_array($options))
+			$options = $options['permissions'] ?? null;
+		if (!$options)
+			return (null);
+		if (is_int($options))
+			return ($options);
+		if (is_string($options) && preg_match('/^[0-7]+$/', $options))
+			return ((int)octdec($options));
+		throw new \Exception("Bad permissions.");
 	}
 }
 

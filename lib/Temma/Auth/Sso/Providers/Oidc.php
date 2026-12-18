@@ -260,7 +260,7 @@ class Oidc extends \Temma\Auth\Sso\BaseProvider {
 			'expiration'             => time() + static::DISCOVERY_TTL,
 		];
 		try {
-			$cache?->set($cacheKey, $this->_metadata, static::DISCOVERY_TTL);
+			$cache?->set($cacheKey, $this->_metadata, ['expiration' => static::DISCOVERY_TTL]);
 		} catch (\Exception $e) {
 			TµLog::log('Temma/Web', 'WARN', "SSO provider '{$this->_name}': unable to write in the cache (" . $e->getMessage() . ').');
 		}
