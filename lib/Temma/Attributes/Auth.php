@@ -19,6 +19,13 @@ use \Temma\Exceptions\Application as TµApplicationException;
  * - id:       User's identifier, set if the user is authenticated.
  * - roles:    Associative array whose keys are the user's roles (associated with the value true).
  * - services: Associative array whose keys are the services to which the user has access (associated with the value <tt>true</tt>).
+ * A role or a service associated with a value equivalent to false (false, null, 0, empty string) is not owned by the user.
+ *
+ * Roles and services may be given as a list. A name prefixed with a dash is forbidden: the user is refused if they
+ * have it. The other names are expected: the user must have at least one of them. A list which contains only
+ * forbidden names accepts every user who has none of them.
+ * A list is read in its order, and the reading stops at the first expected name owned by the user: the forbidden
+ * names placed after it are not checked. Forbidden names must then be placed at the beginning of the list.
  *
  * Examples:
  * - Access to authenticated users only, for all actions of a controller:
@@ -44,19 +51,23 @@ use \Temma\Exceptions\Application as TµApplicationException;
  * - Access to managers and writers:
  * #[TµAuth(role: ['manager', 'writer'])]
  *
- * - No access for rookies:
+ * - No access for rookies (access to authenticated users who don't have the 'rookie' role):
  * #[TµAuth('-rookie')]
  *
- * - Access to users with the 'manager' role, but without the 'rookie' role:
- * #[TµAuth(['manager', '-rookie'])]
+ * - Access to users with the 'manager' role, but without the 'rookie' role (the forbidden role comes first):
+ * #[TµAuth(['-rookie', 'manager'])]
  *
  * - The same as the previous one:
- * #[TµAuth(role: ['manager', '-rookie'])]
+ * #[TµAuth(role: ['-rookie', 'manager'])]
+ *
+ * - Beware of the order: here, the managers who also have the 'rookie' role are accepted (the reading of the list
+ *   stops at the 'manager' role, the forbidden role placed after it is not checked):
+ * #[TµAuth(['manager', '-rookie'])]
  *
  * - Access to users who have access rights on images:
  * #[TµAuth(service: 'image')]
  *
- * - No access for user who have access rights on videos:
+ * - No access for users who have access rights on videos (access to authenticated users who don't have them):
  * #[TµAuth(service: '-video')]
  *
  * - Access to writers who have access rights on texts or images:
@@ -180,30 +191,17 @@ class Auth extends \Temma\Web\Attribute {
 		}
 		// check roles
 		if ($this->role) {
-			$authRoles = is_array($this->role) ? $this->role : [$this->role];
-			$userRoles = $user['roles'] ?? [];
-			$found = false;
-			foreach ($authRoles as $role) {
-				// manage forbidden role
-				if (mb_substr($role, 0, 1) == '-') {
-					$role = mb_substr($role, 1);
-					if (($userRoles[$role] ?? false)) {
-						return ([
-							'error'   => 'forbidden_role',
-							'data'    => $role,
-							'log'     => "User has the forbidden role '$role'.",
-							'message' => "User has the forbidden role '$role'.",
-							'code'    => TµApplicationException::UNAUTHORIZED,
-						]);
-					}
-				}
-				// manage searched role
-				if (isset($userRoles[$role])) {
-					$found = true;
-					break;
-				}
+			$check = $this->_checkList($this->role, ($user['roles'] ?? null));
+			if (is_string($check)) {
+				return ([
+					'error'   => 'forbidden_role',
+					'data'    => $check,
+					'log'     => "User has the forbidden role '$check'.",
+					'message' => "User has the forbidden role '$check'.",
+					'code'    => TµApplicationException::UNAUTHORIZED,
+				]);
 			}
-			if (!$found) {
+			if ($check === false) {
 				return ([
 					'error'   => 'no_role',
 					'data'    => null,
@@ -215,30 +213,17 @@ class Auth extends \Temma\Web\Attribute {
 		}
 		// check services
 		if ($this->service) {
-			$authServices = is_array($this->service) ? $this->service : [$this->service];
-			$userServices = $user['services'] ?? [];
-			$found = false;
-			foreach ($authServices as $service) {
-				// manage forbidden service
-				if (mb_substr($service, 0, 1) == '-') {
-					$service = mb_substr($service, 1);
-					if (($userServices[$service] ?? false)) {
-						return ([
-							'error'   => 'forbidden_service',
-							'data'    => $service,
-							'log'     => "User has access to the forbidden service '$service'.",
-							'message' => "User has access to the forbidden service '$service'.",
-							'code'    => TµApplicationException::UNAUTHORIZED,
-						]);
-					}
-				}
-				// manage search service
-				if (isset($userServices[$service])) {
-					$found = true;
-					break;
-				}
+			$check = $this->_checkList($this->service, ($user['services'] ?? null));
+			if (is_string($check)) {
+				return ([
+					'error'   => 'forbidden_service',
+					'data'    => $check,
+					'log'     => "User has access to the forbidden service '$check'.",
+					'message' => "User has access to the forbidden service '$check'.",
+					'code'    => TµApplicationException::UNAUTHORIZED,
+				]);
 			}
-			if (!$found) {
+			if ($check === false) {
 				return ([
 					'error'   => 'no_service',
 					'data'    => null,
@@ -249,6 +234,37 @@ class Auth extends \Temma\Web\Attribute {
 			}
 		}
 		return (null);
+	}
+	/**
+	 * Check a list of roles or services against the ones of the user.
+	 * The list is read in its order. A name prefixed with a dash is forbidden: the check fails if the user has it.
+	 * The other names are expected: the reading stops at the first one owned by the user (the forbidden names
+	 * placed after it are not checked). If the list contains expected names, the user must have one of them;
+	 * a list which contains only forbidden names accepts the users who have none of them.
+	 * @param	string|array	$names	Name or list of names of the attribute (roles or services).
+	 * @param	mixed		$owned	Roles or services of the user: associative array whose keys are the names.
+	 *					A name associated with a value equivalent to false is not owned.
+	 * @return	null|false|string	Null if the user is accepted. False if the user has none of the expected names.
+	 *					The forbidden name owned by the user otherwise.
+	 */
+	private function _checkList(string|array $names, mixed $owned) : null|false|string {
+		$names = is_array($names) ? $names : [$names];
+		$owned = is_array($owned) ? $owned : [];
+		$hasExpected = false;
+		foreach ($names as $name) {
+			if (mb_substr($name, 0, 1) == '-') {
+				// forbidden name
+				$name = mb_substr($name, 1);
+				if (($owned[$name] ?? false))
+					return ($name);
+				continue;
+			}
+			// expected name
+			$hasExpected = true;
+			if (($owned[$name] ?? false))
+				return (null);
+		}
+		return ($hasExpected ? false : null);
 	}
 }
 

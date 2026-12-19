@@ -8,6 +8,9 @@
  * - apply(): an authorized user reaches the action; a refused user gets an application exception, or is redirected
  *   when a redirection URL is defined (by the attribute, a template variable or the configuration), the error and
  *   the requested URL being stored in session.
+ * - Lists of roles and services: a list which contains only forbidden names accepts the users who have none of
+ *   them; a list is read in its order, and its reading stops at the first expected name owned by the user; a role
+ *   or a service associated with a value equivalent to false is not owned by the user.
  * - isAuthorized(): gives the same answer as apply() for every combination of configuration, user and attribute,
  *   without throwing an exception, defining a redirection, writing in the session nor in the log.
  */
@@ -40,10 +43,14 @@ $actions = [
 	'admin'             => "#[Auth('admin')]",
 	'managers'          => "#[Auth(role: ['manager', 'writer'])]",
 	'noRookie'          => "#[Auth('-rookie')]",
+	'noRookieNoIntern'  => "#[Auth(['-rookie', '-intern'])]",
+	'anyoneNoRookie'    => "#[Auth('-rookie', authenticated: null)]",
+	'rookieRedirect'    => "#[Auth('-rookie', redirect: '/nope')]",
 	'managerNoRookie'   => "#[Auth(['manager', '-rookie'])]",
 	'noRookieManager'   => "#[Auth(['-rookie', 'manager'])]",
 	'image'             => "#[Auth(service: 'image')]",
 	'noVideo'           => "#[Auth(service: '-video')]",
+	'imageNoVideo'      => "#[Auth(service: ['image', '-video'])]",
 	'noVideoImage'      => "#[Auth(service: ['-video', 'image'])]",
 	'writerMedia'       => "#[Auth(role: 'writer', service: ['text', 'image'])]",
 	'writerReviewer'    => "#[Auth('writer')]\n\t#[Auth('reviewer')]",
@@ -109,6 +116,15 @@ $users = [
 	'video'          => ['id' => 1, 'services' => ['video' => true]],
 	'imageVideo'     => ['id' => 1, 'services' => ['image' => true, 'video' => true]],
 	'notAnArray'     => 'someone',
+	// roles and services associated with other values than true
+	'adminFalse'     => ['id' => 1, 'roles' => ['admin' => false]],
+	'adminNull'      => ['id' => 1, 'roles' => ['admin' => null]],
+	'adminOne'       => ['id' => 1, 'roles' => ['admin' => 1]],
+	'rookieFalse'    => ['id' => 1, 'roles' => ['rookie' => false]],
+	'managerNoMore'  => ['id' => 1, 'roles' => ['manager' => true, 'rookie' => false]],
+	'imageFalse'     => ['id' => 1, 'services' => ['image' => false]],
+	'videoFalse'     => ['id' => 1, 'services' => ['video' => 0]],
+	'rolesAsString'  => ['id' => 1, 'roles' => 'admin', 'services' => 'image'],
 ];
 // configurations
 $sessions = [
@@ -188,6 +204,7 @@ $authenticated = 'application:' . TµApplicationException::AUTHENTICATION . ':Us
 $noRole = 'application:' . TµApplicationException::UNAUTHORIZED . ':User has no matching role.';
 $noService = 'application:' . TµApplicationException::UNAUTHORIZED . ':User has no matching access.';
 $forbiddenRole = 'application:' . TµApplicationException::UNAUTHORIZED . ":User has the forbidden role 'rookie'.";
+$forbiddenService = 'application:' . TµApplicationException::UNAUTHORIZED . ":User has access to the forbidden service 'video'.";
 
 print(TµAnsi::bold("apply(): authentication\n"));
 check("authenticated user expected, no user: exception", access('plain', 'nobody') === $notAuthenticated);
@@ -215,6 +232,47 @@ check("role and services: user with the role and one of the services: access", a
 check("role and services: user with the role only: exception", access('writerMedia', 'writer') === $noService);
 check("two attributes: user who matches both: access", access('writerReviewer', 'writerReviewer') === 'ok');
 check("two attributes: user who matches the first one only: exception", access('writerReviewer', 'writer') === $noRole);
+
+print(TµAnsi::bold("apply(): lists which contain only forbidden names\n"));
+check("forbidden role: user without role: access", access('noRookie', 'basic') === 'ok');
+check("forbidden role: user with another role: access", access('noRookie', 'manager') === 'ok');
+check("forbidden role: user with the forbidden role: exception", access('noRookie', 'rookie') === $forbiddenRole);
+check("forbidden role: user with the forbidden role and another one: exception", access('noRookie', 'managerRookie') === $forbiddenRole);
+check("forbidden role: unauthenticated user: exception", access('noRookie', 'nobody') === $notAuthenticated);
+check("forbidden role, authentication not checked: unauthenticated user: access", access('anyoneNoRookie', 'nobody') === 'ok');
+check("forbidden role, authentication not checked: user with the forbidden role: exception", access('anyoneNoRookie', 'rookie') === $forbiddenRole);
+check("several forbidden roles: user with none of them: access", access('noRookieNoIntern', 'manager') === 'ok');
+check("several forbidden roles: user with one of them: exception", access('noRookieNoIntern', 'rookie') === $forbiddenRole);
+check("forbidden service: user without service: access", access('noVideo', 'basic') === 'ok');
+check("forbidden service: user with another service: access", access('noVideo', 'image') === 'ok');
+check("forbidden service: user with the forbidden service: exception", access('noVideo', 'video') === $forbiddenService);
+check("forbidden service: user with the forbidden service and another one: exception", access('noVideo', 'imageVideo') === $forbiddenService);
+$answer = request('/target/rookieRedirect', 'rookie');
+check("forbidden role with a redirection: the error and the role are stored in session",
+      $answer['result'] === 'redirect:/nope' && $answer['session'] === ['__authError' => 'forbidden_role', '__authErrorData' => 'rookie']);
+check("forbidden role with a redirection: user without the role: access", access('rookieRedirect', 'manager') === 'ok');
+
+print(TµAnsi::bold("apply(): order of the lists\n"));
+check("forbidden role first: user with the expected role only: access", access('noRookieManager', 'manager') === 'ok');
+check("forbidden role first: user with both roles: exception", access('noRookieManager', 'managerRookie') === $forbiddenRole);
+check("forbidden role first: user with none of the roles: exception (an expected role is needed)", access('noRookieManager', 'basic') === $noRole);
+check("expected role first: user with both roles: access (the forbidden role is not checked)", access('managerNoRookie', 'managerRookie') === 'ok');
+check("expected role first: user with the forbidden role only: exception", access('managerNoRookie', 'rookie') === $forbiddenRole);
+check("expected role first: user with none of the roles: exception", access('managerNoRookie', 'basic') === $noRole);
+check("expected service first: user with both services: access (the forbidden service is not checked)", access('imageNoVideo', 'imageVideo') === 'ok');
+check("expected service first: user with the forbidden service only: exception", access('imageNoVideo', 'video') === $forbiddenService);
+
+print(TµAnsi::bold("apply(): values associated with the roles and services\n"));
+check("expected role associated with false: exception", access('admin', 'adminFalse') === $noRole);
+check("expected role associated with null: exception", access('admin', 'adminNull') === $noRole);
+check("expected role associated with 1: access", access('admin', 'adminOne') === 'ok');
+check("forbidden role associated with false: access", access('noRookie', 'rookieFalse') === 'ok');
+check("forbidden role associated with false, expected role owned: access", access('noRookieManager', 'managerNoMore') === 'ok');
+check("forbidden role associated with false, expected role not owned: exception", access('noRookieManager', 'rookieFalse') === $noRole);
+check("expected service associated with false: exception", access('image', 'imageFalse') === $noService);
+check("forbidden service associated with 0: access", access('noVideo', 'videoFalse') === 'ok');
+check("roles which are not an array: no role is owned", access('admin', 'rolesAsString') === $noRole && access('noRookie', 'rolesAsString') === 'ok');
+check("services which are not an array: no service is owned", access('image', 'rolesAsString') === $noService);
 
 print(TµAnsi::bold("apply(): redirection\n"));
 $answer = request('/target/redirect', 'nobody');
@@ -259,6 +317,9 @@ check("authenticated user expected, authenticated user: true", isAuthorized('pla
 check("unauthenticated user expected, authenticated user: false", isAuthorized('anonymous', 'basic') === false);
 check("role: user with another role: false", isAuthorized('admin', 'manager') === false);
 check("forbidden role: user with the forbidden role: false", isAuthorized('noRookieManager', 'managerRookie') === false);
+check("forbidden role only: user without the role: true", isAuthorized('noRookie', 'manager') === true);
+check("forbidden role only: user with the role: false", isAuthorized('noRookie', 'rookie') === false);
+check("expected role associated with false: false", isAuthorized('admin', 'adminFalse') === false);
 check("service: user with the service: true", isAuthorized('image', 'image') === true);
 check("two attributes: user who matches the first one only: false", isAuthorized('writerReviewer', 'writer') === false);
 check("'authVariable' configuration: user defined in the configured variable: true",

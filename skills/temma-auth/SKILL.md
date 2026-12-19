@@ -186,6 +186,24 @@ class Blog extends \Temma\Web\Controller {
 }
 ```
 
+A role or service prefixed with a dash is forbidden: the user is refused if they have it.
+
+```php
+#[TµAuth('-rookie')]                   // authenticated users who are not rookies
+#[TµAuth(service: '-video')]           // authenticated users without access to the videos
+#[TµAuth(['-rookie', 'manager'])]      // managers who are not rookies
+```
+
+- The other names of a list are expected: the user must have at least one of them. A list
+  with only forbidden names accepts every user who has none of them.
+- **Order matters**: a list is read in its order, and the reading stops at the first
+  expected name the user has. Put the forbidden names first: `['manager', '-rookie']`
+  accepts a manager who is also a rookie (`-rookie` is never checked for them).
+- Several attributes on the same action must all be satisfied: `#[TµAuth('writer')]` plus
+  `#[TµAuth('reviewer')]` requires both roles.
+- In `currentUser`, `roles` and `services` are associative arrays (`['admin' => true]`); a
+  name associated with a false value (`false`, `null`, `0`, `''`) is not owned by the user.
+
 By default, a refused access yields an HTTP error: 401 when the user is not authenticated
 (or is authenticated while `authenticated: false` is required), 403 when an authenticated
 user doesn't have the required role or service (or has a forbidden one). To redirect to
