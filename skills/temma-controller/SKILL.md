@@ -246,6 +246,11 @@ the `x-router` extended configuration:
 ],
 ```
 
+Each route starts with its HTTP method in upper case (`GET`, `POST`, `PUT`, `DELETE`...), or
+`*` for a route used whatever the method, followed by a colon. The method is mandatory: a
+route without it (`'/articles' => ...`) or with a method in lower case is a configuration
+error.
+
 Routes can also declare per-route `_pre`/`_post` plugins alongside an `action` key.
 
 When a route is used, the `CONTROLLER` and `ACTION` template variables are the ones of the

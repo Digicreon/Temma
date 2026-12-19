@@ -188,6 +188,8 @@ class Router extends \Temma\Web\Plugin {
 	}
 	/**
 	 * Generate the routes array from the configuration.
+	 * Each route starts with its HTTP method in upper case ("GET", "POST"...), or "*" for a route which is used
+	 * whatever the method, followed by a colon and the path ("GET:/articles/[page:int]", "*:/article/[id:int]").
 	 * @throws	\Temma\Exceptions\Framework	If the configuration is not correct.
 	 */
 	private function _extractRoutes() : void {
@@ -201,8 +203,8 @@ class Router extends \Temma\Web\Plugin {
 		 *     "GET:/aa/bb/cc":               "AA::cc()",
 		 *     "GET:/aa/bb/dd":               "AA::dd()",
 		 *     "GET:/aa/bb/[id:string]":      "AA::bb($id)",
-		 *     "GET;/aa/bb/[xx:string]/zz":   "AA::zz($xx)",
-		 *     "GET;/aa/bb/[xx:enum:a,b]/zz": "AA::xx($xx)",
+		 *     "GET:/aa/bb/[xx:string]/zz":   "AA::zz($xx)",
+		 *     "GET:/aa/bb/[xx:enum:a,b]/zz": "AA::xx($xx)",
 		 *     "GET:/aa/bb/[xx:enum:z,y]/zz": "AA::yy($xx)"
 		 * }
 		 * It will create an array like that!
@@ -266,9 +268,20 @@ class Router extends \Temma\Web\Plugin {
 		 */
 		// loop on each configuration line
 		foreach ($conf as $key => $value) {
-			// extract the HTTP method
+			// extract the HTTP method: what comes before the first colon, which must be placed before the first slash
+			// (otherwise it is the colon of a typed parameter)
+			$key = (string)$key;
 			$pos = mb_strpos($key, ':');
-			$method = ($pos !== false) ? mb_substr($key, 0, $pos) : '*';
+			$slashPos = mb_strpos($key, '/');
+			if ($pos === false || ($slashPos !== false && $slashPos < $pos)) {
+				TµLog::log('Temma/Web', 'WARN', "Router: Bad configuration (missing HTTP method at the beginning of route '$key').");
+				throw new TµFrameworkException("Router: Bad configuration (missing HTTP method at the beginning of route '$key').", TµFrameworkException::CONFIG);
+			}
+			$method = mb_substr($key, 0, $pos);
+			if ($method != '*' && !preg_match('/^[A-Z]+$/', $method)) {
+				TµLog::log('Temma/Web', 'WARN', "Router: Bad configuration (bad HTTP method '$method' in route '$key').");
+				throw new TµFrameworkException("Router: Bad configuration (bad HTTP method '$method' in route '$key').", TµFrameworkException::CONFIG);
+			}
 			// extract the URL and chunk it
 			$url = mb_substr($key, $pos + 1);
 			$urlChunks = array_filter(explode('/', trim($url, '/')));
