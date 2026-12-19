@@ -373,6 +373,9 @@ class Controller implements \ArrayAccess {
 	 * @param	string	$action		(optional) Action name. Call the root action if not defined.
 	 * @param	array	$parameters	(optional) List of parameters given to the sub-controller.
 	 *					If not given, use the parameters received by the main controller.
+	 * @param	array	$skipAttributes	(optional) List of attribute class names. The attributes of the action which are
+	 *					instances of one of these classes (or of a class which extends one of them) are
+	 *					not applied. The attributes of the sub-controller's class are always applied.
 	 * @return	?int	The sub-controller's execution status (self::EXEC_FORWARD, etc.). Could be null (==self::EXEC_FORWARD).
 	 * @throws	\Temma\Exceptions\Http	If the requested controller or action doesn't exist, if the action is not callable,
 	 *					or if the parameters don't match the action's signature (404).
@@ -384,7 +387,7 @@ class Controller implements \ArrayAccess {
 	 *						of the method ("Controller::method: message").
 	 * @throws	\Temma\Exceptions\Flow	If the requested controller or action throws a Flow exception.
 	 */
-	final public function _subProcess(string $controller, ?string $action=null, ?array $parameters=null) : ?int {
+	final public function _subProcess(string $controller, ?string $action=null, ?array $parameters=null, array $skipAttributes=[]) : ?int {
 		TµLog::log('Temma/Web', 'DEBUG', "Subprocess of '$controller'::'$action'.");
 		// checks
 		// the object must be a controller which can be instantiated (not another class, nor an abstract controller)
@@ -482,6 +485,13 @@ class Controller implements \ArrayAccess {
 		$actionReflection ??= new \ReflectionMethod($obj, ($isDefaultAction ? \Temma\Web\Framework::CONTROLLERS_DEFAULT_ACTION : $method));
 		$attributes = $actionReflection->getAttributes(\Temma\Web\Attribute::class, \ReflectionAttribute::IS_INSTANCEOF);
 		foreach ($attributes as $attribute) {
+			// skipped attributes are neither instantiated nor applied
+			foreach ($skipAttributes as $skippedClass) {
+				if (is_a($attribute->getName(), ltrim($skippedClass, '\\'), true)) {
+					TµLog::log('Temma/Web', 'DEBUG', "Action attribute '{$attribute->getName()}' skipped.");
+					continue 2;
+				}
+			}
 			TµLog::log('Temma/Web', 'DEBUG', "Action attribute '{$attribute->getName()}'.");
 			// instantiate the attribute
 			$instance = $attribute->newInstance();
