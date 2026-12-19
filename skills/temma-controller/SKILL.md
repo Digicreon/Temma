@@ -156,6 +156,9 @@ and imports everything under the `autoimport` key of the configuration.
 - `$this->_httpCode(201)`: set the HTTP response code without interrupting.
 - `$this->_header('X-Robots-Tag: noindex')`: add an HTTP response header.
 - `$this->_subProcess('OtherController', 'action')`: delegate the request to another controller.
+  Third parameter: the parameters given to the action. Fourth parameter (`skipAttributes`): list
+  of attribute classes which are not applied on the action (the attributes which extend them
+  neither), e.g. `skipAttributes: ['\Temma\Attributes\Check\Payload']`.
 
 `_redirect()`, `_redirect301()`, `_httpError()` and `_httpCode()` return an execution-flow
 value; in an action, return their result: `return $this->_redirect('/login');`
