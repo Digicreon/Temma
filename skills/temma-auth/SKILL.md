@@ -195,6 +195,24 @@ saves the requested URL to return to it after login). Without session
 (`enableSessions: false`), the URL and the `__authError` flash variable are not stored
 (NOTE log); the redirection still happens.
 
+To know if an action is accessible without executing it (to list the accessible actions,
+to show or hide a link), instantiate its attributes and call `isAuthorized()`, which does
+the same checks without exception, redirection, session write nor log:
+
+```php
+$method = new \ReflectionMethod('\MyApp\Controllers\Article', 'edit');
+$accessible = true;
+foreach ($method->getAttributes(\Temma\Attributes\Auth::class) as $attribute) {
+	$auth = $attribute->newInstance();
+	$auth->init($this->_loader);
+	if (!$auth->isAuthorized())
+		$accessible = false;
+}
+```
+
+The attributes set on the controller class (`ReflectionClass::getAttributes()`) must be
+checked the same way.
+
 ## Using the authenticated user
 
 The pre-plugin sets two template variables, readable everywhere:

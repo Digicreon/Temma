@@ -108,100 +108,147 @@ class Auth extends \Temma\Web\Attribute {
 	 * @throws	\Temma\Exceptions\FlowHalt	If the user is not authorized and a redirect URL has been given.
 	 */
 	public function apply(\Reflector $context) : void {
-		$authError = null;
-		$authErrorData = null;
-		try {
-			$authVariable = $this->_config->xtra('security', 'authVariable', 'currentUser');
-			// check authentication
-			if ($this->authenticated === true && !($this[$authVariable]['id'] ?? false)) {
-				$authError = 'not_authenticated';
-				TµLog::log('Temma/Web', 'NOTE', 'User is not authenticated (while an authenticated user is expected).');
-				throw new TµApplicationException("User is not authenticated.", TµApplicationException::AUTHENTICATION);
-			}
-			if ($this->authenticated === false && ($this[$authVariable]['id'] ?? false)) {
-				$authError = 'authenticated';
-				TµLog::log('Temma/Web', 'NOTE', 'User is authenticated (while an unauthenticated user is expected).');
-				throw new TµApplicationException("User is authenticated.", TµApplicationException::AUTHENTICATION);
-			}
-			// check roles
-			if ($this->role) {
-				$authRoles = is_array($this->role) ? $this->role : [$this->role];
-				$userRoles = $this[$authVariable]['roles'] ?? [];
-				$found = false;
-				foreach ($authRoles as $role) {
-					// manage forbidden role
-					if (mb_substr($role, 0, 1) == '-') {
-						$role = mb_substr($role, 1);
-						if (($userRoles[$role] ?? false)) {
-							$authError = 'forbidden_role';
-							$authErrorData = $role;
-							TµLog::log('Temma/Web', 'NOTE', "User has the forbidden role '$role'.");
-							throw new TµApplicationException("User has the forbidden role '$role'.", TµApplicationException::UNAUTHORIZED);
-						}
-					}
-					// manage searched role
-					if (isset($userRoles[$role])) {
-						$found = true;
-						break;
-					}
-				}
-				if (!$found) {
-					$authError = 'no_role';
-					TµLog::log('Temma/Web', 'NOTE', 'User has no matching role.');
-					throw new TµApplicationException("User has no matching role.", TµApplicationException::UNAUTHORIZED);
-				}
-			}
-			// check services
-			if ($this->service) {
-				$authServices = is_array($this->service) ? $this->service : [$this->service];
-				$userServices = $this[$authVariable]['services'] ?? [];
-				$found = false;
-				foreach ($authServices as $service) {
-					// manage forbidden service
-					if (mb_substr($service, 0, 1) == '-') {
-						$service = mb_substr($service, 1);
-						if (($userServices[$service] ?? false)) {
-							$authError = 'forbidden_service';
-							$authErrorData = $service;
-							TµLog::log('Temma/Web', 'NOTE', "User has access to the forbidden service '$service'.");
-							throw new TµApplicationException("User has access to the forbidden service '$service'.", TµApplicationException::UNAUTHORIZED);
-						}
-					}
-					// manage search service
-					if (isset($userServices[$service])) {
-						$found = true;
-						break;
-					}
-				}
-				if (!$found) {
-					$authError = 'no_service';
-					TµLog::log('Temma/Web', 'NOTE', 'User has no matching access.');
-					throw new TµApplicationException("User has no matching access.", TµApplicationException::UNAUTHORIZED);
-				}
-			}
-		} catch (TµApplicationException $e) {
-			// manage redirection URL
-			$url = $this->redirect ?:                                  // direct URL
-			       $this[$this->redirectVar] ?:                        // template variable
-			       $this->_config->xtra('security', 'authRedirect') ?: // specific configuration
-			       $this->_config->xtra('security', 'redirect');       // general configuration
-			if ($url) {
-				TµLog::log('Temma/Web', 'DEBUG', "Redirecting to '$url'.");
-				// store the requested URL and the error in the session (without session, they are not stored: the
-				// sessions may be disabled on purpose, e.g. for an API)
-				if (!$this->_session)
-					TµLog::log('Temma/Web', 'NOTE', 'No session: the requested URL and the authentication error are not stored.');
-				if ($this->storeUrl)
-					$this->_session?->set('authRequestedUrl', $this['URL']);
-				$this->_session?->set('__authError', $authError);
-				if ($authErrorData)
-					$this->_session?->set('__authErrorData', $authErrorData);
-				$this->_redirect($url);
-				throw new \Temma\Exceptions\FlowHalt();
-			}
-			// no redirection: throw the exception
-			throw $e;
+		$refusal = $this->_getRefusal();
+		if (!$refusal)
+			return;
+		TµLog::log('Temma/Web', 'NOTE', $refusal['log']);
+		// manage redirection URL
+		$url = $this->redirect ?:                                  // direct URL
+		       $this[$this->redirectVar] ?:                        // template variable
+		       $this->_config->xtra('security', 'authRedirect') ?: // specific configuration
+		       $this->_config->xtra('security', 'redirect');       // general configuration
+		if ($url) {
+			TµLog::log('Temma/Web', 'DEBUG', "Redirecting to '$url'.");
+			// store the requested URL and the error in the session (without session, they are not stored: the
+			// sessions may be disabled on purpose, e.g. for an API)
+			if (!$this->_session)
+				TµLog::log('Temma/Web', 'NOTE', 'No session: the requested URL and the authentication error are not stored.');
+			if ($this->storeUrl)
+				$this->_session?->set('authRequestedUrl', $this['URL']);
+			$this->_session?->set('__authError', $refusal['error']);
+			if ($refusal['data'])
+				$this->_session?->set('__authErrorData', $refusal['data']);
+			$this->_redirect($url);
+			throw new \Temma\Exceptions\FlowHalt();
 		}
+		// no redirection: throw the exception
+		throw new TµApplicationException($refusal['message'], $refusal['code']);
+	}
+	/**
+	 * Tell if the current user has the authorizations required by the attribute.
+	 * It does the same checks as apply(), without any other effect: no exception is thrown, no redirection is
+	 * defined, nothing is written in the session nor in the log. It is useful to know if an action is accessible
+	 * without executing it (to list the accessible actions, for example).
+	 * The attribute must have been initialized (see the init() method).
+	 * @return	bool	True if the user is authorized.
+	 */
+	public function isAuthorized() : bool {
+		return ($this->_getRefusal() === null);
+	}
+
+	/* ********** PRIVATE METHODS ********** */
+	/**
+	 * Check the authorizations of the current user.
+	 * @return	?array	Null if the user is authorized. Otherwise an associative array with the following keys:
+	 *			- error:   (string) Identifier of the error, stored in session when the user is redirected.
+	 *			- data:    (?string) Role or service which is the cause of the error, if any.
+	 *			- log:     (string) Message to write in the log.
+	 *			- message: (string) Message of the exception to throw.
+	 *			- code:    (int) Code of the exception to throw.
+	 */
+	private function _getRefusal() : ?array {
+		$authVariable = $this->_config->xtra('security', 'authVariable', 'currentUser');
+		$user = $this[$authVariable];
+		// check authentication
+		if ($this->authenticated === true && !($user['id'] ?? false)) {
+			return ([
+				'error'   => 'not_authenticated',
+				'data'    => null,
+				'log'     => 'User is not authenticated (while an authenticated user is expected).',
+				'message' => "User is not authenticated.",
+				'code'    => TµApplicationException::AUTHENTICATION,
+			]);
+		}
+		if ($this->authenticated === false && ($user['id'] ?? false)) {
+			return ([
+				'error'   => 'authenticated',
+				'data'    => null,
+				'log'     => 'User is authenticated (while an unauthenticated user is expected).',
+				'message' => "User is authenticated.",
+				'code'    => TµApplicationException::AUTHENTICATION,
+			]);
+		}
+		// check roles
+		if ($this->role) {
+			$authRoles = is_array($this->role) ? $this->role : [$this->role];
+			$userRoles = $user['roles'] ?? [];
+			$found = false;
+			foreach ($authRoles as $role) {
+				// manage forbidden role
+				if (mb_substr($role, 0, 1) == '-') {
+					$role = mb_substr($role, 1);
+					if (($userRoles[$role] ?? false)) {
+						return ([
+							'error'   => 'forbidden_role',
+							'data'    => $role,
+							'log'     => "User has the forbidden role '$role'.",
+							'message' => "User has the forbidden role '$role'.",
+							'code'    => TµApplicationException::UNAUTHORIZED,
+						]);
+					}
+				}
+				// manage searched role
+				if (isset($userRoles[$role])) {
+					$found = true;
+					break;
+				}
+			}
+			if (!$found) {
+				return ([
+					'error'   => 'no_role',
+					'data'    => null,
+					'log'     => 'User has no matching role.',
+					'message' => "User has no matching role.",
+					'code'    => TµApplicationException::UNAUTHORIZED,
+				]);
+			}
+		}
+		// check services
+		if ($this->service) {
+			$authServices = is_array($this->service) ? $this->service : [$this->service];
+			$userServices = $user['services'] ?? [];
+			$found = false;
+			foreach ($authServices as $service) {
+				// manage forbidden service
+				if (mb_substr($service, 0, 1) == '-') {
+					$service = mb_substr($service, 1);
+					if (($userServices[$service] ?? false)) {
+						return ([
+							'error'   => 'forbidden_service',
+							'data'    => $service,
+							'log'     => "User has access to the forbidden service '$service'.",
+							'message' => "User has access to the forbidden service '$service'.",
+							'code'    => TµApplicationException::UNAUTHORIZED,
+						]);
+					}
+				}
+				// manage search service
+				if (isset($userServices[$service])) {
+					$found = true;
+					break;
+				}
+			}
+			if (!$found) {
+				return ([
+					'error'   => 'no_service',
+					'data'    => null,
+					'log'     => 'User has no matching access.',
+					'message' => "User has no matching access.",
+					'code'    => TµApplicationException::UNAUTHORIZED,
+				]);
+			}
+		}
+		return (null);
 	}
 }
 
