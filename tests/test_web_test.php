@@ -5,7 +5,9 @@
  * Validation script for the \Temma\Web\Test object (automated tests of an application):
  * - the cookies given to execData(), execResponse(), execOutput() and execLoader() are received by the application;
  * - without cookies, the application receives none (the cookies of a previous request are not kept);
- * - the session cookie carries the session from request to request (session stored in a file data source).
+ * - the session cookie carries the session from request to request (session stored in a file data source);
+ * - the requested path received by the application ("URL" template variable, Request::getPathInfo()) starts with
+ *   a slash and has no trailing slash, as for a request received from a web server.
  * Builds a dummy application in a temporary directory.
  */
 
@@ -23,7 +25,7 @@ foreach (['controllers', 'etc', 'log', 'tmp/sessions', 'templates'] as $dir)
 register_shutdown_function(function() use ($appPath) {
 	exec('rm -rf ' . escapeshellarg($appPath));
 });
-// controller which shows the received cookie, and stores or reads a session value
+// controller which shows the received cookie, stores or reads a session value, and shows the requested path
 file_put_contents("$appPath/controllers/Cookie.php", <<<'EOT'
 	<?php
 
@@ -40,6 +42,13 @@ file_put_contents("$appPath/controllers/Cookie.php", <<<'EOT'
 		public function whoami() {
 			$this['userId'] = $this->_session['userId'];
 		}
+		public function __invoke() {
+			$this['path'] = $this['URL'];
+		}
+		public function path() {
+			$this['path'] = $this['URL'];
+			$this['parameters'] = func_get_args();
+		}
 	}
 
 	EOT);
@@ -48,10 +57,11 @@ file_put_contents("$appPath/etc/temma.php", <<<EOT
 
 	return [
 		'application' => [
-			'dataSources'   => [
+			'dataSources'    => [
 				'sess' => 'file://$appPath/tmp/sessions',
 			],
-			'sessionSource' => 'sess',
+			'sessionSource'  => 'sess',
+			'rootController' => 'Cookie',
 		],
 		'loglevels' => 'CRIT',
 	];
@@ -94,6 +104,21 @@ $data = $test->execData('/cookie/whoami', 'GET', null, ['TemmaSession' => $sessi
 check('the session value is read again with the session cookie', ($data['userId'] ?? null) === 42);
 $data = $test->execData('/cookie/whoami');
 check('without the session cookie, the session is empty', ($data['userId'] ?? null) === null);
+
+print(TµAnsi::bold("Requested path\n"));
+$data = $test->execData('/cookie/path/12/hello');
+check('the "URL" template variable is the given path, without trailing slash', ($data['path'] ?? null) === '/cookie/path/12/hello');
+check('the parameters are given to the action', ($data['parameters'] ?? null) === ['12', 'hello']);
+$data = $test->execData('/cookie/path/12/hello/');
+check('path given with a trailing slash: the slash is removed', ($data['path'] ?? null) === '/cookie/path/12/hello');
+$data = $test->execData('cookie/path/12');
+check('path given without leading slash: the slash is added', ($data['path'] ?? null) === '/cookie/path/12');
+$data = $test->execData('/cookie');
+check('path with a controller only', ($data['path'] ?? null) === '/cookie');
+$data = $test->execData('/');
+check('root path: the "URL" template variable is "/"', ($data['path'] ?? null) === '/');
+$loader = $test->execLoader('/cookie/path/12');
+check('Request::getPathInfo() returns the path without trailing slash', $loader->request->getPathInfo() === '/cookie/path/12');
 
 /* ********** RESULT ********** */
 print("\n");

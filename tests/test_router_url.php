@@ -109,14 +109,7 @@ function getSeen(string $url, array $prePlugins, string $httpMethod='GET', array
 	} catch (\Temma\Exceptions\Http $e) {
 		return ('http:' . $e->getCode());
 	}
-	if (!is_array($data) || !isset($data['seen']))
-		return ($data);
-	$data['seen']['url'] = cleanUrl($data['seen']['url']);
-	return ($data['seen']);
-}
-// removes the trailing slash of a path (the test object gives the requested path with a trailing slash to the framework)
-function cleanUrl(?string $url) : ?string {
-	return (isset($url) ? ('/' . trim($url, '/')) : null);
+	return (is_array($data) ? ($data['seen'] ?? null) : $data);
 }
 
 /* ********** TESTS ********** */
@@ -182,7 +175,7 @@ $authConfig = [
 ];
 $loader = getTest($router, $authConfig)->execLoader('/private/account');
 check("protected route: the user is redirected", $loader->response->getRedirection() === '/login');
-check("protected route: the requested path is stored in session", cleanUrl($loader->session['authRequestedUrl']) === '/private/account');
+check("protected route: the requested path is stored in session", $loader->session['authRequestedUrl'] === '/private/account');
 
 // summary
 print("\n");
