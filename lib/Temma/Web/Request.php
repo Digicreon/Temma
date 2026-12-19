@@ -40,7 +40,8 @@ class Request {
 	/**
 	 * Constructor.
 	 * @param	null|bool|string	$setUri	(optional) Path to use to extract the execution elements (controller, action, parameters),
-	 *						without going through the analysis of the current URL.
+	 *						without going through the analysis of the current URL. The path is used as
+	 *						a web server would give it: it starts with a slash, and has no trailing slash.
 	 *						Set to false to avoid any processing.
 	 * @throws	\Temma\Exceptions\Framework	If no PATH_INFO nor REQUEST_URI data found in the environment.
 	 */
@@ -50,7 +51,7 @@ class Request {
 			return;
 		if (isset($setUri)) {
 			// use the path given as parameter
-			$requestUri = '/' . trim($setUri, '/') . '/';
+			$requestUri = '/' . trim($setUri, '/');
 		} else {
 			// extraction of the path from the site root
 			if (isset($_SERVER['REQUEST_URI']) && !empty($_SERVER['REQUEST_URI'])) {
