@@ -26,6 +26,9 @@ class Router extends \Temma\Web\Plugin {
 
 	/**
 	 * Preplugin method. Checks if the requested page is managed by the router.
+	 * When a route is found, the controller, the action and the parameters of the request are replaced by the ones of
+	 * the route, as well as the "CONTROLLER" and "ACTION" template variables. The "URL" template variable is not
+	 * modified: it stays the requested path.
 	 * @return	mixed	Always EXEC_FORWARD.
 	 * @throws	\Temma\Exceptions\Framework	If the configuration is not correct.
 	 */
@@ -113,11 +116,6 @@ class Router extends \Temma\Web\Plugin {
 		$this['ACTION'] = $action;
 		$this->_request->setAction($action);
 		$this->_request->setParams($params);
-		// define URL
-		$url = "/$controller/$action";
-		if ($params)
-			$url .= '/' . implode('/', $params);
-		$this['URL'] = $url;
 		return ($returnValue);
 	}
 

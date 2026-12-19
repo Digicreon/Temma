@@ -248,6 +248,9 @@ the `x-router` extended configuration:
 
 Routes can also declare per-route `_pre`/`_post` plugins alongside an `action` key.
 
+When a route is used, the `CONTROLLER` and `ACTION` template variables are the ones of the
+route; the `URL` template variable stays the requested path (`/article/12/my-title`).
+
 ## Further reading
 
 - https://www.temma.net/en/documentation/controllers
