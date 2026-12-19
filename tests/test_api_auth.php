@@ -4,7 +4,8 @@
 /**
  * Validation script for the authentication of the Api plugin.
  * Checks the bearer token generation, and the user authentication with HTTP Basic credentials
- * and with bearer tokens (valid, invalid, malformed), using fake DAOs.
+ * and with bearer tokens (valid, invalid, malformed), using fake DAOs given to the
+ * \Temma\Auth\KeyAuthenticator object used by the plugin.
  */
 
 require_once(__DIR__ . '/../lib/Temma/Base/Autoload.php');
@@ -90,24 +91,32 @@ $apiKeyDao = new FakeDao([
 	],
 ]);
 
+/** Identifier of the user defined by the last call to authenticate(). */
+$currentUserId = null;
 /**
  * Run the authentication of the Api plugin, with the given $_SERVER values.
  * @param	array	$server	Values added to $_SERVER.
  * @return	?array	The authenticated user, or null.
  */
 function authenticate(array $server) : ?array {
-	global $userDao, $apiKeyDao;
+	global $userDao, $apiKeyDao, $currentUserId;
 	foreach (['PHP_AUTH_USER', 'PHP_AUTH_PW', 'HTTP_AUTHORIZATION', 'REDIRECT_HTTP_AUTHORIZATION'] as $key)
 		unset($_SERVER[$key]);
 	$_SERVER = array_merge($_SERVER, $server);
 	$loader = new \Temma\Base\Loader([
 		'response' => new \Temma\Web\Response(),
 	]);
+	// authenticator used by the plugin, with the fake DAOs
+	$authenticator = new \Temma\Auth\KeyAuthenticator($loader);
+	$reflection = new \ReflectionClass($authenticator);
+	$reflection->getProperty('_userDao')->setValue($authenticator, $userDao);
+	$reflection->getProperty('_apiKeyDao')->setValue($authenticator, $apiKeyDao);
+	$loader['\Temma\Auth\KeyAuthenticator'] = $authenticator;
+	// plugin
 	$plugin = new \Temma\Plugins\Api($loader);
 	$reflection = new \ReflectionClass($plugin);
-	$reflection->getProperty('_userDao')->setValue($plugin, $userDao);
-	$reflection->getProperty('_apiKeyDao')->setValue($plugin, $apiKeyDao);
 	$reflection->getMethod('_authenticateUser')->invoke($plugin);
+	$currentUserId = $plugin['currentUserId'];
 	return ($plugin['currentUser']);
 }
 
@@ -125,9 +134,13 @@ $user = authenticate(['PHP_AUTH_USER' => $keys['public'], 'PHP_AUTH_PW' => $keys
 check('valid keys: user authenticated', ($user['id'] ?? null) === 12);
 check('valid keys: roles indexed', ($user['roles'] ?? null) === ['admin' => true, 'writer' => true]);
 check('valid keys: services indexed', ($user['services'] ?? null) === ['articles' => true]);
+check("valid keys: 'currentUserId' is the identifier of the user", $currentUserId === 12);
+check('valid keys: the last access of the user is updated once', $userDao->updates === 1);
 check('wrong private key: not authenticated', authenticate(['PHP_AUTH_USER' => $keys['public'], 'PHP_AUTH_PW' => 'wrong']) === null);
 check('unknown public key: not authenticated', authenticate(['PHP_AUTH_USER' => 'unknown', 'PHP_AUTH_PW' => $keys['private']]) === null);
 check('no credentials: not authenticated', authenticate([]) === null);
+check("no credentials: 'currentUserId' is not defined", $currentUserId === null);
+check('refused authentications: the last access of the user is not updated', $userDao->updates === 1);
 
 /* ********** BEARER TOKEN ********** */
 print(TµAnsi::color('blue', "Bearer token authentication\n"));

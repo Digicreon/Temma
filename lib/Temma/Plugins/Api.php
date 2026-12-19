@@ -9,6 +9,7 @@
 namespace Temma\Plugins;
 
 use \Temma\Base\Log as TµLog;
+use \Temma\Auth\KeyAuthenticator as TµKeyAuthenticator;
 
 /**
  * Plugin used to manage API access.
@@ -19,7 +20,8 @@ use \Temma\Base\Log as TµLog;
  * - /v2/message/add
  *
  * Users are authenticated with a pair of public/private keys, which are used
- * to fetch the user and his/her access rights. The keys can be sent:
+ * to fetch the user and his/her access rights (the authentication is done by the
+ * \Temma\Auth\KeyAuthenticator object). The keys can be sent:
  * - using HTTP Basic authentication (public key as login, private key as password);
  * - as a bearer token ("Authorization: Bearer <token>" HTTP header), the token being
  *   the base64url encoding of the public key, a colon and the private key
@@ -108,11 +110,6 @@ use \Temma\Base\Log as TµLog;
  * @link	https://www.temma.net/documentation/plugin-api
  */
 class Api extends \Temma\Web\Plugin {
-	/** User DAO. */
-	private ?\Temma\Dao\Dao $_userDao = null;
-	/** ApiKey DAO. */
-	private ?\Temma\Dao\Dao $_apiKeyDao = null;
-
         /**
 	 * Preplugin method.
 	 * @return	mixed	EXEC_HALT if a redirection is needed. EXEC_FORWARD otherwise.
@@ -137,31 +134,10 @@ class Api extends \Temma\Web\Plugin {
 	 * Static method used to generate a public/private couple of keys.
 	 * @return	array	Associative array with 'public' and 'private' keys, and a 'token' key
 	 *			containing the bearer token associated to the pair of keys.
+	 * @see	\Temma\Auth\KeyAuthenticator::generateKeys()
 	 */
 	static public function generateKeys() : array {
-		// public key
-		$public = '';
-		while (mb_strlen($public, 'ascii') < 32) {
-			$key = bin2hex(random_bytes(64));
-			$key = hash('sha256', $key);
-			$key = \Temma\Utils\BaseConvert::convertToSpecialBase($key, 16, 71);
-			$public .= $key;
-		}
-		$public = mb_substr($public, 0, 32);
-		// private key
-		$private = '';
-		while (mb_strlen($private, 'ascii') < 64) {
-			$key = bin2hex(random_bytes(64));
-			$key = hash('sha256', $key);
-			$key = \Temma\Utils\BaseConvert::convertToSpecialBase($key, 16, 71);
-			$private .= $key;
-		}
-		$private = mb_substr($private, 0, 64);
-		return ([
-			'public'  => $public,
-			'private' => $private,
-			'token'   => self::keysToToken($public, $private),
-		]);
+		return (TµKeyAuthenticator::generateKeys());
 	}
 	/**
 	 * Static method used to compute the bearer token associated to a pair of public/private keys.
@@ -169,9 +145,10 @@ class Api extends \Temma\Web\Plugin {
 	 * @param	string	$publicKey	The public key.
 	 * @param	string	$privateKey	The private key.
 	 * @return	string	The bearer token.
+	 * @see	\Temma\Auth\KeyAuthenticator::keysToToken()
 	 */
 	static public function keysToToken(string $publicKey, string $privateKey) : string {
-		return (rtrim(strtr(base64_encode("$publicKey:$privateKey"), '+/', '-_'), '='));
+		return (TµKeyAuthenticator::keysToToken($publicKey, $privateKey));
 	}
 
 	/* ********** PRIVATE METHODS ********** */
@@ -222,127 +199,12 @@ class Api extends \Temma\Web\Plugin {
 	}
 	/** Fetch the user from the given API keys (HTTP Basic authentication or bearer token). */
 	private function _authenticateUser() : void {
-		// create DAO objects
-		$this->_createDao();
-		// get the keys from HTTP Basic Authentication
-		$publicKey = $_SERVER['PHP_AUTH_USER'] ?? null;
-		$privateKey = $_SERVER['PHP_AUTH_PW'] ?? null;
-		// otherwise, get the keys from the bearer token
-		if (!$publicKey || !$privateKey)
-			[$publicKey, $privateKey] = $this->_getKeysFromBearerToken();
-		if (!$publicKey || !$privateKey)
-			return;
-		// get key data from database
-		$apiKeyData = $this->_apiKeyDao->get($publicKey);
-		// check private key
-		if (!password_verify($privateKey, ($apiKeyData['private_key'] ?? '')))
-			return;
-		// check user ID
-		if (!($apiKeyData['user_id'] ?? null))
-			return;
-		// fetch user data
-		$user = $this->_userDao->get($apiKeyData['user_id']);
+		$user = $this->_loader['\Temma\Auth\KeyAuthenticator']->authenticate();
 		if (!$user)
 			return;
-		// update user last access
-		$this->_userDao->update($user['id'], ['date_last_access' => date('c')]);
-		// extract and index roles
-		$roles = str_getcsv($user['roles']);
-		$roles = (($roles[0] ?? null) === null) ? [] : $roles;
-		$user['roles'] = array_fill_keys($roles, true);
-		// extract and index services
-		$services = str_getcsv($user['services']);
-		$services = (($services[0] ?? null) === null) ? [] : $services;
-		$user['services'] = array_fill_keys($services, true);
 		// create template variables
 		$this['currentUser'] = $user;
-		$this['currentUserId'] = $apiKeyData['user_id'];
-	}
-	/**
-	 * Extract the public and private keys from the bearer token given in the "Authorization" HTTP header.
-	 * @return	array	List with the public key and the private key (both null if no valid bearer token was given).
-	 */
-	private function _getKeysFromBearerToken() : array {
-		$header = $_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '';
-		if (!preg_match('/^Bearer\s+([A-Za-z0-9_-]+)=*\s*$/i', $header, $matches))
-			return ([null, null]);
-		$decoded = base64_decode(strtr($matches[1], '-_', '+/'), true);
-		if ($decoded === false || !str_contains($decoded, ':'))
-			return ([null, null]);
-		return (explode(':', $decoded, 2));
-	}
-	/** Load the User and ApiKey DAOs. */
-	private function _createDao() : void {
-		if ($this->_userDao && $this->_apiKeyDao)
-			return;
-		$conf = $this->_config->xtra('security', 'auth');
-		// User DAO
-		if (($conf['userDao'] ?? null)) {
-			$this->_userDao = $this->_loadDao($conf['userDao']);
-		} else {
-			$params = [
-				'cache' => false,
-				'table' => 'User',
-			];
-			if (isset($conf['userData'])) {
-				$fields = [];
-				foreach ($conf['userData'] as $name => $datum) {
-					if ($name == 'base')
-						$params['base'] = $datum;
-					else if ($name == 'table')
-						$params['table'] = $datum;
-					else if ($name == 'id') {
-						$params['id'] = $datum;
-						$fields[$datum] = 'id';
-					} else if ($name == $datum)
-						$fields[] = $name;
-					else
-						$fields[$datum] = $name;
-				}
-				if ($fields) {
-					foreach (['id', 'date_creation', 'date_last_login', 'date_last_access', 'email', 'name', 'roles', 'services'] as $key) {
-						if (!isset($conf['userData'][$key]))
-							$fields[] = $key;
-					}
-					$params['fields'] = $fields;
-				}
-			}
-			$this->_userDao = $this->_loadDao($params);
-		}
-		// API key DAO
-		if (($conf['apiKeyDao'] ?? null)) {
-			$this->_apiKeyDao = $this->_loadDao($conf['apiKeyDao']);
-		} else {
-			$params = [
-				'cache' => false,
-				'table' => 'ApiKey',
-			];
-			if (isset($conf['apiKeyData']['base']))
-				$params['base'] = $conf['apiKeyData']['base'];
-			if (isset($conf['apiKeyData']['table']))
-				$params['table'] = $conf['apiKeyData']['table'];
-			$params['fields'] = [];
-			if (isset($conf['apiKeyData']['public_key'])) {
-				$params['id'] = $conf['apiKeyData']['public_key'];
-				$params['fields'][$conf['apiKeyData']['public_key']] = 'public_key';
-			} else {
-				$params['id'] = 'public_key';
-				$params['fields'][] = 'public_key';
-			}
-			if (isset($conf['apiKeyData']['private_key']))
-				$params['fields'][$conf['apiKeyData']['private_key']] = 'private_key';
-			else
-				$params['fields'][] = 'private_key';
-			if (isset($conf['apiKeyData']['name']))
-				$params['fields'][$conf['apiKeyData']['name']] = 'name';
-			else
-				$params['fields'][] = 'name';
-			if (isset($conf['apiKeyData']['user_id']))
-				$params['fields'][$conf['apiKeyData']['user_id']] = 'user_id';
-			else
-				$params['fields'][] = 'user_id';
-			$this->_apiKeyDao = $this->_loadDao($params);
-		}
+		$this['currentUserId'] = $user['id'];
 	}
 }
 

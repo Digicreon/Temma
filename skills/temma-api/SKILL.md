@@ -114,6 +114,23 @@ The bearer token (`$keys['token']`) is shown to the user along with the keys, ne
 With Apache + PHP-FPM, the `Authorization` header reaches PHP only with `CGIPassAuth On`
 (already in Temma's `etc/apache.conf`).
 
+## Authenticating without the Api plugin
+
+The plugin delegates the authentication to `\Temma\Auth\KeyAuthenticator`, which can be used
+from any plugin or controller (same keys, same tables, same `x-security` → `auth`
+configuration), when the URLs are not versioned API URLs:
+
+```php
+$user = $this->_loader['\Temma\Auth\KeyAuthenticator']->authenticate(); // null if no valid keys
+if ($user) {
+	$this['currentUser'] = $user;       // 'roles' and 'services' are indexed, as the Auth attribute expects
+	$this['currentUserId'] = $user['id'];
+}
+```
+
+`\Temma\Auth\KeyAuthenticator::generateKeys()` and `keysToToken()` are the same methods as
+the ones of the plugin.
+
 ## Protecting endpoints
 
 Use the `#[TµAuth]` attribute (`\Temma\Attributes\Auth`), on the controller or per action,
