@@ -548,6 +548,30 @@ $response = http('POST', '/api/admin/mcp', $discover, $discoverHeaders + $origin
 check("server with an empty list of origins (which replaces the general one): 403", $response['status'] == 403);
 $response = http('POST', '/pub', $discover, $discoverHeaders + $origin);
 check("server without specific configuration: the general list of origins is used", $response['status'] == 200);
+$sameOrigin = BASE_URL;
+$response = http('POST', '/api/admin/mcp', $discover, $discoverHeaders + ['Origin' => $sameOrigin]);
+check("origin of the site itself, which is not listed: 200, with the CORS headers",
+      $response['status'] == 200 && isset($response['json']['result']) && ($response['headers']['access-control-allow-origin'] ?? null) === $sameOrigin);
+check("origin of the site itself: the preflight request is accepted",
+      http('OPTIONS', '/api/admin/mcp', null, ['Origin' => $sameOrigin])['status'] == 204);
+check("origin of the site itself, in upper case: 200",
+      http('POST', '/api/admin/mcp', $discover, $discoverHeaders + ['Origin' => strtoupper($sameOrigin)])['status'] == 200);
+$otherOrigins = [
+	'other protocol'    => str_replace('http://', 'https://', $sameOrigin),
+	'other port'        => 'http://127.0.0.1:' . ($port + 1),
+	'without the port'  => 'http://127.0.0.1',
+	'other host name'   => "http://localhost:$port",
+	'with a path'       => "$sameOrigin/",
+	'longer host name'  => str_replace('127.0.0.1', '127.0.0.1.example.com', $sameOrigin),
+];
+foreach ($otherOrigins as $label => $otherOrigin) {
+	$response = http('POST', '/api/admin/mcp', $discover, $discoverHeaders + ['Origin' => $otherOrigin]);
+	check("origin of the site, $label: 403", $response['status'] == 403 && errorCode($response) === -32000);
+}
+$response = http('POST', '/api/admin/mcp', $discover, $discoverHeaders + ['Host' => "evil.example.com:$port", 'Origin' => "http://evil.example.com:$port"]);
+check("origin equal to a host which is not the one of the web server (DNS rebinding): 403", $response['status'] == 403 && errorCode($response) === -32000);
+$response = http('POST', '/api/admin/mcp', $discover, $discoverHeaders + ['Host' => "evil.example.com:$port"]);
+check("host which is not the one of the web server, without origin: 200", $response['status'] == 200);
 
 print(TµAnsi::bold("JSON-RPC messages\n"));
 $response = http('POST', '/mcp', '{"jsonrpc": "2.0", ', $json);
