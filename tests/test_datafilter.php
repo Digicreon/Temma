@@ -2522,6 +2522,94 @@ $tests = [
 		'strict' => true,
 		'expect' => true,
 	],
+	'optional keys',
+	[
+		['name?' => 'string'], ['name' => 'abc'],
+		'strict' => true,
+		'expect' => true,
+		'res' => ['name' => 'abc'],
+	],
+	[
+		['name?' => 'string'], [],
+		'strict' => true,
+		'expect' => true,
+		'res' => [],
+	],
+	[
+		['unit?' => 'enum; values: celsius, fahrenheit'], ['unit' => 'fahrenheit'],
+		'strict' => true,
+		'expect' => true,
+		'res' => ['unit' => 'fahrenheit'],
+	],
+	[
+		['unit?' => 'enum; values: celsius, fahrenheit'], ['unit' => 'kelvin'],
+		'strict' => true,
+		'expect' => 'app',
+	],
+	[
+		['unit?' => 'enum; values: celsius, fahrenheit'], [],
+		'strict' => true,
+		'expect' => true,
+		'res' => [],
+	],
+	[
+		['unit?' => 'enum; values: celsius, fahrenheit; default: celsius'], ['unit' => 'kelvin'],
+		'strict' => true,
+		'expect' => true,
+		'res' => ['unit' => 'celsius'],
+	],
+	[
+		['unit?' => 'enum; values: celsius, fahrenheit; default: celsius'], [],
+		'strict' => true,
+		'expect' => true,
+		'res' => [],
+	],
+	[
+		['count?' => 'int; min: 1; max: 7'], ['count' => 3],
+		'strict' => true,
+		'expect' => true,
+		'res' => ['count' => 3],
+	],
+	[
+		['count?' => 'int; min: 1; max: 7'], ['count' => 12],
+		'strict' => true,
+		'expect' => 'app',
+	],
+	[
+		['count?' => '?int; min: 1'], ['count' => null],
+		'strict' => true,
+		'expect' => true,
+		'res' => ['count' => null],
+	],
+	[
+		['pos?' => 'pos'], ['pos' => 3],
+		'strict' => true,
+		'expect' => true,
+		'res' => ['pos' => 3],
+	],
+	[
+		['point?' => ['x' => 'int', 'y' => 'int']], ['point' => ['x' => 1, 'y' => 2]],
+		'strict' => true,
+		'expect' => true,
+		'res' => ['point' => ['x' => 1, 'y' => 2]],
+	],
+	[
+		['id?' => ['type' => 'int', 'mandatory' => true]], [],
+		'strict' => true,
+		'expect' => true,
+		'res' => [],
+	],
+	[
+		['id' => ['type' => 'int', 'mandatory' => false]], [],
+		'strict' => true,
+		'expect' => true,
+		'res' => [],
+	],
+	[
+		['id' => ['type' => 'int', 'mandatory' => true]], [],
+		'strict' => true,
+		'expect' => 'app',
+	],
 ];
 
 $count = 1;

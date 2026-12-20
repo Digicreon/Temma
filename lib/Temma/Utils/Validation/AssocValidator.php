@@ -65,21 +65,12 @@ class AssocValidator implements Validator, JsonSchemaExportable {
 				$foundWildcard = true;
 				continue;
 			}
-			// check for optional key
-			if (str_ends_with($key, '?')) {
-				if (is_array($subcontract)) {
-					$subcontract['mandatory'] = false;
-				} else {
-					$subcontract = [
-						'type'      => $subcontract,
-						'mandatory' => false,
-					];
-				}
-				$key = mb_substr($key, 0, -1);
-			}
-			// check for mandatory key
+			// check for optional key (the sub-contract is not modified: it may be a contract string with parameters)
 			$mandatory = true;
-			if (is_array($subcontract) && isset($subcontract['mandatory'])) {
+			if (str_ends_with($key, '?')) {
+				$mandatory = false;
+				$key = mb_substr($key, 0, -1);
+			} else if (is_array($subcontract) && isset($subcontract['mandatory'])) {
 				$mandatory = $subcontract['mandatory'];
 			}
 			if (!array_key_exists($key, $data)) {
