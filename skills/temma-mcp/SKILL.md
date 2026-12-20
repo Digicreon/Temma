@@ -58,7 +58,7 @@ Configuration, in the `x-mcp` extended configuration:
 | `name` | host name and URL | Name of the server. |
 | `version` | version of Temma | Version of the server. |
 | `instructions` | none | Text which explains to the language model how to use the server. |
-| `allowedOrigins` | `[]` | Accepted values of the `Origin` header (web browsers). |
+| `allowedOrigins` | `[]` | Accepted values of the `Origin` header (web pages of other sites). |
 
 - `namespace` starting with a backslash is used as is; otherwise it is added to
   `application.defaultNamespace`. Without namespace at all, the tools are searched in the
@@ -72,7 +72,15 @@ Configuration, in the `x-mcp` extended configuration:
   at once. With `ttl` set to `0`, the cache is not used: the list is generated for each
   request (useful in development).
 - A request without `Origin` header (every client which is not a web browser) is always
-  accepted. An origin which is not listed gets a 403 error.
+  accepted, like a request sent by a page of the site itself (same protocol, host name and
+  port as the server). Any other origin must be listed in `allowedOrigins`, otherwise it gets
+  a 403 error.
+- The site itself is recognized by comparing `Origin` to the `Host` header, whose host name
+  must be `SERVER_NAME`. So list the origin of the site in `allowedOrigins` when it is
+  refused: alias of an nginx server (`SERVER_NAME` is the first name of `server_name`), or
+  proxy which manages HTTPS without setting `$_SERVER['HTTPS']`. With Apache, `SERVER_NAME`
+  comes from the `Host` header by default: a server which is not public must not be served
+  over HTTP by the default virtual host, unless `UseCanonicalName On` is set.
 - With `application.controllersSuffix`, the framework adds the suffix to the routed
   controllers too: create `class McpController extends \Temma\Controllers\Mcp { }` in the
   application, reachable at `/mcp`.
@@ -186,6 +194,7 @@ curl -s https://example.com/mcp \
   is in the log.
 - `Unknown tool` (`-32602`): wrong name (names are case-sensitive), wrong namespace, action
   without `#[TµMcp]`, or tool hidden by `#[TµAuth]`.
+- `-32000` (403): the origin of the web page is not accepted; the refused origin is in the log.
 - Only `POST` requests are accepted (405 otherwise).
 
 ## Further reading

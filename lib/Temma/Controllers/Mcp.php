@@ -61,9 +61,10 @@ use \Temma\Utils\DataFilter as TµDataFilter;
  * - name:           Name of the server (by default, the host name followed by the URL of the server).
  * - version:        Version of the server (by default, the version of Temma).
  * - instructions:   Text given to the language models, to explain how to use the server.
- * - allowedOrigins: List of the accepted values of the "Origin" HTTP header (requests sent by web browsers).
- *                   A request without "Origin" header is always accepted; a request whose origin is not listed
- *                   is refused (403).
+ * - allowedOrigins: List of the accepted values of the "Origin" HTTP header (requests sent by web browsers),
+ *                   for the pages of other sites. A request without "Origin" header is always accepted, like a
+ *                   request sent by a page of the site itself; a request whose origin is not listed is
+ *                   refused (403).
  * A key which starts with a slash is the URL of a server; its value is an associative array with the same keys,
  * which override the general ones for this server:
  * ```php
@@ -170,7 +171,7 @@ class Mcp extends \Temma\Web\Controller {
 		// HTTP method and origin
 		$httpMethod = $this->_request->getMethod();
 		$origin = $_SERVER['HTTP_ORIGIN'] ?? null;
-		$isAllowedOrigin = isset($origin) && in_array($origin, $this->_serverConf['allowedOrigins'], true);
+		$isAllowedOrigin = isset($origin) && ($this->_isSameOrigin($origin) || in_array($origin, $this->_serverConf['allowedOrigins'], true));
 		if ($httpMethod == 'OPTIONS' && $isAllowedOrigin) {
 			// CORS preflight request
 			$this->_sendEmptyResponse(204, [
@@ -509,6 +510,28 @@ class Mcp extends \Temma\Web\Controller {
 			'instructions'   => isset($conf['instructions']) ? (string)$conf['instructions'] : null,
 			'allowedOrigins' => is_array($origins) ? $origins : [$origins],
 		]);
+	}
+	/**
+	 * Tells if an origin is the one of the current site (same protocol, same host name, same port).
+	 * The origin is compared to the "Host" HTTP header, whose host name must be the one defined by the web server
+	 * (SERVER_NAME). A page whose domain name was redirected to the IP address of the server (DNS rebinding) is
+	 * then refused, as long as the web server doesn't fill SERVER_NAME from the "Host" header: Apache does it by
+	 * default (see its "UseCanonicalName" directive), and then relies on its virtual hosts to refuse such a request.
+	 * @param	string	$origin	Value of the "Origin" HTTP header.
+	 * @return	bool	True if the origin is the one of the current site.
+	 */
+	private function _isSameOrigin(string $origin) : bool {
+		$host = $_SERVER['HTTP_HOST'] ?? '';
+		$serverName = $_SERVER['SERVER_NAME'] ?? '';
+		if ($host === '' || $serverName === '')
+			return (false);
+		// the requested host name must be the one of the server
+		$hostName = preg_replace('/:\d*$/', '', $host);
+		if (strcasecmp(trim($hostName, '[]'), trim($serverName, '[]')) != 0)
+			return (false);
+		// the origin must be the requested protocol, host name and port
+		$protocol = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] != 'off') ? 'https' : 'http';
+		return (strcasecmp($origin, "$protocol://$host") == 0);
 	}
 	/**
 	 * Returns the namespace of the controllers which contain the tools of the current server.
