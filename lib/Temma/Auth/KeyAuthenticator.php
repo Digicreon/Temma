@@ -56,12 +56,11 @@ class KeyAuthenticator {
 	/**
 	 * Fetch the user from the API keys given with the current request (HTTP Basic authentication or bearer token).
 	 * The date of the last access of the user is updated.
+	 * The database is used only if keys are given: a request without keys is anonymous, whatever the configuration.
 	 * @return	?array	Data of the user, with the "roles" and "services" keys converted to associative arrays
 	 *			(names of the roles and services as keys, true as value). Null if no valid keys were given.
 	 */
 	public function authenticate() : ?array {
-		// create DAO objects
-		$this->_createDao();
 		// get the keys from HTTP Basic Authentication
 		$publicKey = $_SERVER['PHP_AUTH_USER'] ?? null;
 		$privateKey = $_SERVER['PHP_AUTH_PW'] ?? null;
@@ -70,6 +69,8 @@ class KeyAuthenticator {
 			[$publicKey, $privateKey] = $this->_getKeysFromBearerToken();
 		if (!$publicKey || !$privateKey)
 			return (null);
+		// create DAO objects (only when keys are given: a request without keys doesn't need the database)
+		$this->_createDao();
 		// get key data from database
 		$apiKeyData = $this->_apiKeyDao->get($publicKey);
 		// check private key
