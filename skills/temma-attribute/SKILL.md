@@ -9,7 +9,7 @@ license: MIT
 In Temma, attributes are **active**: the framework executes them before the controller or
 action they decorate, and they can alter its behavior (block access, redirect, change the
 view...). New attributes plug in without touching the framework core. Built-in ones
-(`Auth`, `Check\*`, `View`, `Template`, `ContentType`, `Methods\*`, `Referer`, `Redirect`) are covered
+(`Auth`, `Check\*`, `View`, `Template`, `ContentType`, `Methods\*`, `Referer`, `Redirect`, `Mcp`) are covered
 by the other `temma-*` skills; this skill is about writing your own.
 
 ## Writing an attribute

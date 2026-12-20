@@ -270,6 +270,9 @@ $user = $authenticator->authenticate();
 check("the user is authenticated", ($user['id'] ?? null) == 12 && ($user['roles'] ?? null) === ['admin' => true, 'writer' => true]);
 setCredentials([]);
 check("no credentials: null", $authenticator->authenticate() === null);
+// without keys, the database is not needed
+$authenticator = new TµKeyAuthenticator(new \Temma\Base\Loader(['config' => $config, 'dataSources' => []]));
+check("no credentials, application without database: null", $authenticator->authenticate() === null);
 
 print(TµAnsi::bold("Keys\n"));
 $generated = TµKeyAuthenticator::generateKeys();

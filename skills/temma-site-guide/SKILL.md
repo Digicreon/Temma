@@ -118,6 +118,7 @@ API uses the API plugin (default in the `temma-project-api` skeleton).
 - sending emails (SMTP relay, templated emails) → skill `temma-email`;
 - LLM calls (OpenAI, Claude, Gemini, Mistral...), audio transcription, embeddings → skill `temma-ai`;
 - server-sent events (live updates) → skill `temma-sse`;
+- tools for AI assistants (MCP server) → skill `temma-mcp`;
 - logging and log managers → skill `temma-log`;
 - tests → skill `temma-tests`.
 
