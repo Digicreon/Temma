@@ -199,6 +199,7 @@ curl -s https://example.com/mcp \
 
 ## Further reading
 
+- https://www.temma.net/en/documentation/mcp
 - https://www.temma.net/en/documentation/helper-ctrl_mcp
 - https://www.temma.net/en/documentation/helper-attr_mcp
 - https://www.temma.net/en/documentation/helper-attr_check_payload
