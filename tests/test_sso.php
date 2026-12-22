@@ -514,7 +514,13 @@ check('OIDC with an insecure issuer: refused', isConfRefused('staff', $credentia
 check('OIDC with a loopback issuer in HTTP: accepted', !isConfRefused('staff', $credentials + ['type' => 'oidc', 'issuer' => 'http://localhost:8080/idp']));
 check('OIDC with an insecure endpoint: refused', isConfRefused('staff', $credentials + ['type' => 'oidc', 'issuer' => ISSUER, 'tokenEndpoint' => 'http://sso.example.com/token']));
 check('OIDC with trustEmail which is not a boolean: refused', isConfRefused('staff', $credentials + ['type' => 'oidc', 'issuer' => ISSUER, 'trustEmail' => 'yes']));
-check('Google with an invalid hosted domain: refused', isConfRefused('google', $credentials + ['hostedDomain' => '']));
+check('Google with an invalid hosted domain: refused', isConfRefused('google', $credentials + ['hostedDomain' => '']) &&
+      isConfRefused('google', $credentials + ['hostedDomain' => 12]));
+check('Google with an invalid list of hosted domains: refused', isConfRefused('google', $credentials + ['hostedDomain' => []]) &&
+      isConfRefused('google', $credentials + ['hostedDomain' => ['example.com', '']]) &&
+      isConfRefused('google', $credentials + ['hostedDomain' => ['example.com', 12]]) &&
+      isConfRefused('google', $credentials + ['hostedDomain' => ['main' => 'example.com']]));
+check('Google with a list of hosted domains: accepted', !isConfRefused('google', $credentials + ['hostedDomain' => ['example.com', 'example.org']]));
 check('Microsoft with an invalid tenant: refused', isConfRefused('microsoft', $credentials + ['tenant' => 'contoso/../common']) &&
       isConfRefused('microsoft', $credentials + ['tenant' => "common\n"]));
 $wrongConfig = new FakeConfig();
@@ -809,6 +815,15 @@ check('hostedDomain: sent in the authorization URL', (urlParams($workspace->getA
 check('hostedDomain: account of the domain accepted (case-insensitive)', !isRefused($workspace, $googleClaims(['email' => 'alice@example.com', 'hd' => 'example.COM'])));
 check('hostedDomain: account of another domain refused', isRefused($workspace, $googleClaims(['email' => 'alice@other.com', 'hd' => 'other.com'])));
 check('hostedDomain: account without hosted domain refused', isRefused($workspace, $googleClaims()));
+$workspaces = provider(['hostedDomain' => ['Example.com', 'example.org']], '\TestGoogle');
+check('hostedDomain (list): asterisk sent in the authorization URL', (urlParams($workspaces->getAuthorizationUrl(REDIRECT_URI, 's', 'n', 'c'))['hd'] ?? null) === '*');
+check('hostedDomain (list): account of the first domain accepted (case-insensitive)', !isRefused($workspaces, $googleClaims(['email' => 'alice@example.com', 'hd' => 'example.COM'])));
+check('hostedDomain (list): account of the second domain accepted', !isRefused($workspaces, $googleClaims(['email' => 'alice@example.org', 'hd' => 'example.org'])));
+check('hostedDomain (list): account of another domain refused', isRefused($workspaces, $googleClaims(['email' => 'alice@other.com', 'hd' => 'other.com'])));
+check('hostedDomain (list): account without hosted domain refused', isRefused($workspaces, $googleClaims()));
+check('hostedDomain (list): asterisk as hosted domain refused', isRefused($workspaces, $googleClaims(['hd' => '*'])));
+$oneWorkspace = provider(['hostedDomain' => ['example.com']], '\TestGoogle');
+check('hostedDomain (list of one domain): domain sent in the authorization URL', (urlParams($oneWorkspace->getAuthorizationUrl(REDIRECT_URI, 's', 'n', 'c'))['hd'] ?? null) === 'example.com');
 requests();
 
 /* ********** MICROSOFT ********** */
