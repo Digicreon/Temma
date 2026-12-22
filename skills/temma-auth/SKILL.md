@@ -113,11 +113,11 @@ with a backslash, implementing `\Temma\Auth\Sso\Provider`):
 - Login page: the `ssoProviders` template variable (name => label) lists the providers;
   link each one to `/auth/sso/<name>`.
 - Common keys: `label`, `scopes` (replaces the default list), `timeout` (seconds, 10 by default).
-- Specific keys: `hostedDomain` (Google: only the accounts of this Workspace domain),
-  `tenant` (Microsoft: tenant ID or domain, `organizations`, `consumers`, `common` by
-  default), `issuer` (OIDC, mandatory), `authorizationEndpoint` + `tokenEndpoint` +
-  `userinfoEndpoint` (OIDC, to skip the discovery document), `trustEmail` (OIDC: `true`
-  if the provider's addresses are trusted without `email_verified` claim).
+- Specific keys: `hostedDomain` (Google: only the accounts of this Workspace domain, or of
+  this list of domains), `tenant` (Microsoft: tenant ID or domain, `organizations`,
+  `consumers`, `common` by default), `issuer` (OIDC, mandatory), `authorizationEndpoint` +
+  `tokenEndpoint` + `userinfoEndpoint` (OIDC, to skip the discovery document), `trustEmail`
+  (OIDC: `true` if the provider's addresses are trusted without `email_verified` claim).
 
 A third table links the identities to the users (remappable with `identityData`, or
 `identityDao`):

@@ -15,7 +15,8 @@ use \Temma\Exceptions\Framework as TµFrameworkException;
  * Google SSO provider (OpenID Connect).
  *
  * Specific configuration key:
- * - hostedDomain: (string) Google Workspace domain. Only the accounts of this organization are accepted.
+ * - hostedDomain: (string|array) Google Workspace domain, or list of domains. Only the accounts of these
+ *   organizations are accepted.
  *
  * An email address is considered verified only when Google is authoritative for it: "@gmail.com"
  * addresses and Google Workspace accounts. For a Google account created with a third-party address,
@@ -26,6 +27,8 @@ class Google extends Oidc {
 	const string LABEL = 'Google';
 	/** Issuers used by Google in its ID tokens. */
 	const array ISSUERS = ['https://accounts.google.com', 'accounts.google.com'];
+	/** Accepted Google Workspace domains (empty if the accounts are not restricted). */
+	protected array $_hostedDomains = [];
 
 	/* ********** PROTECTED METHODS ********** */
 	/**
@@ -33,8 +36,15 @@ class Google extends Oidc {
 	 * @throws	\Temma\Exceptions\Framework	If the configuration is not valid.
 	 */
 	protected function _checkConfiguration() : void {
-		if (isset($this->_conf['hostedDomain']) && (!is_string($this->_conf['hostedDomain']) || $this->_conf['hostedDomain'] === ''))
-			throw new TµFrameworkException("SSO provider '{$this->_name}': 'hostedDomain' must be a non-empty string.", TµFrameworkException::CONFIG);
+		if (!isset($this->_conf['hostedDomain']))
+			return;
+		$domains = is_array($this->_conf['hostedDomain']) ? $this->_conf['hostedDomain'] : [$this->_conf['hostedDomain']];
+		$isValid = $domains && array_is_list($domains);
+		foreach ($domains as $domain)
+			$isValid = $isValid && is_string($domain) && $domain !== '';
+		if (!$isValid)
+			throw new TµFrameworkException("SSO provider '{$this->_name}': 'hostedDomain' must be a non-empty string, or a list of non-empty strings.", TµFrameworkException::CONFIG);
+		$this->_hostedDomains = $domains;
 	}
 	/**
 	 * Returns the URL of the authorization endpoint.
@@ -72,8 +82,9 @@ class Google extends Oidc {
 	protected function _getAuthorizationParams(string $nonce) : array {
 		$params = parent::_getAuthorizationParams($nonce);
 		// the "hd" parameter only pre-selects the account: the "hd" claim is checked afterwards
-		if (isset($this->_conf['hostedDomain']))
-			$params['hd'] = $this->_conf['hostedDomain'];
+		// (it takes a single domain, or an asterisk for the accounts of any organization)
+		if ($this->_hostedDomains)
+			$params['hd'] = (count($this->_hostedDomains) == 1) ? $this->_hostedDomains[0] : '*';
 		return ($params);
 	}
 	/**
@@ -84,11 +95,11 @@ class Google extends Oidc {
 	 */
 	protected function _checkClaims(array $claims, string $nonce) : void {
 		parent::_checkClaims($claims, $nonce);
-		if (!isset($this->_conf['hostedDomain']))
+		if (!$this->_hostedDomains)
 			return;
 		$domain = self::_getString($claims, 'hd');
-		if ($domain === null || mb_strtolower($domain) !== mb_strtolower($this->_conf['hostedDomain']))
-			$this->_refuse("the account does not belong to the expected Google Workspace domain");
+		if ($domain === null || !in_array(mb_strtolower($domain), array_map('mb_strtolower', $this->_hostedDomains), true))
+			$this->_refuse("the account does not belong to an expected Google Workspace domain");
 	}
 	/**
 	 * Tells if the issuer of an ID token is the expected one.
